@@ -240,7 +240,14 @@ pre.out{font-family:var(--mono);font-size:12px;line-height:1.55;background:#0409
 @media (max-height:620px) and (min-aspect-ratio:1/1){
   .rail .termCard{display:none}
 }
-@media (prefers-reduced-motion:reduce){.intro{transition:none}}
+/* music toggle: animated equaliser */
+.eq{display:inline-flex;align-items:flex-end;gap:2px;width:16px;height:14px}
+.eq i{display:block;width:3px;height:30%;background:var(--l5);border-radius:1px}
+#tMusic.on .eq i{animation:eqb .9s ease-in-out infinite alternate}
+#tMusic.on .eq i:nth-child(2){animation-delay:-.3s;background:var(--l7)}#tMusic.on .eq i:nth-child(3){animation-delay:-.6s;background:var(--l4)}#tMusic.on .eq i:nth-child(4){animation-delay:-.15s;background:var(--l3)}
+#tMusic:not(.on) .eq i{background:#475569}
+@keyframes eqb{from{height:20%}to{height:100%}}
+@media (prefers-reduced-motion:reduce){.intro{transition:none}#tMusic.on .eq i{animation:none;height:70%}}
 </style>
 </head>
 <body>
@@ -254,6 +261,7 @@ pre.out{font-family:var(--mono);font-size:12px;line-height:1.55;background:#0409
     </div>
     <div class="sceneHead"><div class="k" id="sceneK">SCENE 01 / 14</div><h1 id="sceneTitle">—</h1></div>
     <div class="tools">
+      <button class="tbtn" id="tMusic" title="Music on/off (M)" aria-pressed="true"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="bl" id="musicLbl">Music on</span></button>
       <button class="tbtn" id="tInspect" title="Packet inspector (I)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span class="bl">Inspect packet</span></button>
       <button class="tbtn" id="tOsi" title="OSI vs TCP/IP"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="17" width="18" height="4" rx="1"/></svg><span class="bl">OSI vs TCP/IP</span></button>
       <button class="tbtn" id="tRoad" title="Learning roadmap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M4 5h11l-2 4 2 4H4"/></svg><span class="bl">Roadmap</span><span class="pbar"><i id="roadBar"></i></span><span id="roadNum" style="font:600 11px var(--mono);color:var(--muted)">0/29</span></button>
@@ -312,7 +320,7 @@ pre.out{font-family:var(--mono);font-size:12px;line-height:1.55;background:#0409
   <div class="stack">
     <span style="color:var(--l7)">L7 APPLICATION</span><span style="color:var(--l6)">L6 PRESENTATION</span><span style="color:var(--l5)">L5 SESSION</span><span style="color:var(--l4)">L4 TRANSPORT</span><span style="color:var(--l3)">L3 NETWORK</span><span style="color:var(--l2)">L2 DATA LINK</span><span style="color:var(--l1)">L1 PHYSICAL</span>
   </div>
-  <div class="meta">14 scenes · about 15 minutes · plays automatically · Space = pause · ← → = scenes<br>All addresses and packet values are illustrative. Independent educational project.</div>
+  <div class="meta">14 scenes · about 15 minutes · plays automatically · Space = pause · ← → = scenes · M = music<br>All addresses and packet values are illustrative. Independent educational project.</div>
 </div>
 
 <!-- Generic overlay (explain / go deeper / packet inspector / OSI / roadmap / Mac lab) -->
@@ -2156,6 +2164,75 @@ tcp4       0      0  *.5000                 *.*                    LISTEN`,
 ];
 
 /* =====================================================================
+   5b. SOUNDTRACK: generated live with the Web Audio API (no audio files)
+   Cyber / synthwave loop in A minor, 108 BPM: Am · F · C · G.
+   Pulsing filtered bass, 16th-note arpeggio with echo, detuned pad,
+   soft kick, claps, hats and random "data blips". Ducks while paused.
+   Audio only starts after a click/keypress (browser autoplay rules).
+   ===================================================================== */
+var MUSIC = (() => {
+  let ctx = null, master, duck, delay, noise, timer = null, step = 0, nextT = 0, on = true;
+  try { on = localStorage.getItem('npj.music') !== '0'; } catch (e) {}
+  const BPM = 108, SIX = 60 / BPM / 4, VOL = .55;
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+  const CH = [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]];   // Am, F, C, G (voicings)
+  const ROOT = [45, 41, 48, 43];
+  function init() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain(); master.gain.value = 0; duck = ctx.createGain();
+    const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -18; comp.ratio.value = 4;
+    master.connect(duck); duck.connect(comp); comp.connect(ctx.destination);
+    delay = ctx.createDelay(1); delay.delayTime.value = SIX * 3;
+    const fb = ctx.createGain(); fb.gain.value = .38; const dl = ctx.createBiquadFilter(); dl.type = 'lowpass'; dl.frequency.value = 2400;
+    delay.connect(dl); dl.connect(fb); fb.connect(delay); dl.connect(master);
+    noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  function voice(type, freq, t, dur, gain, cut, o = {}) {
+    const osc = ctx.createOscillator(); osc.type = type; osc.frequency.value = freq; if (o.detune) osc.detune.value = o.detune;
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(cut, t); f.Q.value = o.q || 1;
+    if (o.sweep) f.frequency.exponentialRampToValueAtTime(o.sweep, t + (o.sweepT || .15));
+    const g = ctx.createGain(), att = o.att || .005; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + att); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    osc.connect(f); f.connect(g); g.connect(master); if (o.echo) g.connect(delay);
+    osc.start(t); osc.stop(t + dur + .05);
+  }
+  function hit(t, dur, gain, type, freq, echo) {
+    const src = ctx.createBufferSource(); src.buffer = noise; const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = ctx.createGain(); g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(master); if (echo) g.connect(delay); src.start(t, Math.random() * .5); src.stop(t + dur + .02);
+  }
+  function kick(t) {
+    const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(42, t + .12);
+    g.gain.setValueAtTime(.55, t); g.gain.exponentialRampToValueAtTime(.0001, t + .3); o.connect(g); g.connect(master); o.start(t); o.stop(t + .32);
+  }
+  function schedule(s, t) {
+    const bar = Math.floor(s / 16) % 4, i = s % 16, ch = CH[bar], cycle = Math.floor(s / 64);
+    if (i === 0) ch.forEach(n => [-8, 8].forEach(dt => voice('sawtooth', mtof(n), t, SIX * 16 + .5, .022, 1100, { att: .9, detune: dt })));
+    if (i % 2 === 0) voice('sawtooth', mtof(ROOT[bar] - 12), t, SIX * 1.7, i % 4 === 0 ? .16 : .11, 1400, { sweep: 160, q: 6 });
+    const an = ch[i % 3] + 12 * (Math.floor(i / 3) % 2) + 12;
+    voice('square', mtof(an), t, SIX * .9, .03, 1600 + 1300 * Math.sin(s / 24), { echo: true, q: 4 });
+    if (i % 8 === 0) kick(t);
+    if (i === 4 || i === 12) hit(t, .16, .11, 'bandpass', 1700);
+    if (i % 4 === 2) hit(t, .05, .07, 'highpass', 8000); else if (cycle % 2) hit(t, .03, .02, 'highpass', 9000);
+    if (hash(s * 7 + 3) % 19 === 0) voice('sine', mtof(ch[hash(s) % 3] + 36), t, .09, .045, 8000, { echo: true });
+  }
+  function tick() { while (nextT < ctx.currentTime + .15) { schedule(step, nextT); nextT += SIX; step++; } }
+  function ui() { const b = document.getElementById('tMusic'); if (!b) return; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); document.getElementById('musicLbl').textContent = on ? 'Music on' : 'Music off'; }
+  function start() {
+    if (!on) return; if (!ctx) init();
+    if (ctx.state === 'suspended') ctx.resume();
+    if (!timer) { nextT = ctx.currentTime + .06; timer = setInterval(tick, 25); }
+    master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(VOL, ctx.currentTime, .6);
+  }
+  function stop() {
+    if (!ctx) return; master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(0, ctx.currentTime, .25);
+    setTimeout(() => { if (!on && timer) { clearInterval(timer); timer = null; ctx.suspend(); } }, 900);
+  }
+  function toggle() { on = !on; try { localStorage.setItem('npj.music', on ? '1' : '0'); } catch (e) {} on ? start() : stop(); ui(); }
+  function setDuck(paused) { if (ctx) duck.gain.setTargetAtTime(paused ? .3 : 1, ctx.currentTime, .3); }
+  return { start, toggle, setDuck, ui, get on() { return on; }, get running() { return !!timer; } };
+})();
+
+/* =====================================================================
    6. ENGINE
    ===================================================================== */
 const $ = id => document.getElementById(id);
@@ -2207,7 +2284,7 @@ function frame(now) {
   render(); drawBg(dt); requestAnimationFrame(frame);
 }
 function setPlaying(p) {
-  S.playing = p;
+  S.playing = p; MUSIC.setDuck(!p);
   $('playIco').innerHTML = p ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4.5v15l13-7.5z"/>';
   $('playLbl').textContent = p ? 'Pause' : (S.i === SCENES.length - 1 && S.t >= SCENES[S.i].dur - .01 ? 'Replay' : 'Play');
 }
@@ -2242,6 +2319,8 @@ prog.addEventListener('pointerup', () => { dragging = false; });
 // paused-state + rail buttons
 clickOn('pExplain', () => openExplain()); clickOn('pDeeper', () => openDeeper()); clickOn('pInspect', () => openInspector()); clickOn('pReturn', () => setPlaying(true));
 clickOn('rExplain', () => openExplain()); clickOn('rDeeper', () => openDeeper());
+clickOn('tMusic', () => MUSIC.toggle()); MUSIC.ui();
+['click', 'keydown'].forEach(ev => document.addEventListener(ev, () => { if (S.started && MUSIC.on && !MUSIC.running) MUSIC.start(); }));
 clickOn('tInspect', () => openInspector()); clickOn('tOsi', () => openOsi()); clickOn('tRoad', () => openRoad()); clickOn('tLab', () => openLab());
 document.addEventListener('keydown', e => {
   if (e.target.closest && e.target.closest('input,textarea')) return;
@@ -2252,6 +2331,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'r' || e.key === 'R') { start(); go(S.i, 0); setPlaying(true); }
   else if (e.key === 'i' || e.key === 'I') openInspector();
   else if (e.key === 't' || e.key === 'T') $('bRail').click();
+  else if (e.key === 'm' || e.key === 'M') MUSIC.toggle();
   else if (e.key === 'Enter' && !S.started) start();
 });
 try { if (localStorage.getItem('npj.rail') === '0') $('main').classList.add('norail'); } catch (e) {}
