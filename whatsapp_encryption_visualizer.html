@@ -1,0 +1,2162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E2EE Message Journey</title>
+<meta name="description" content="An interactive, cinematic walkthrough of how WhatsApp's end-to-end encryption (Signal Protocol) protects a message from Alice to Bob.">
+<!--
+  WhatsApp End-to-End Encryption — An Interactive Cinematic Visualization
+  -----------------------------------------------------------------------
+  Single self-contained file: HTML + CSS + vanilla JS + SVG. No dependencies.
+
+  ARCHITECTURE (see the <script> block):
+    1. Constants & math helpers ...... colours, easing, timing helpers
+    2. SVG primitives ................ phone, server, key, padlock, packet, box …
+    3. Live crypto lab ............... real WebCrypto X25519/HKDF/HMAC/AES-CBC values
+    4. Scenes ........................ each scene = { build(svgGroup), update(o, t) }
+    5. Engine ........................ clock, play/pause, speed, seeking, timeline
+    6. UI ............................ captions, panels, explain modal, keyboard
+
+  ANIMATION MODEL: every scene's update(o, t) is a *pure function of scene time t*.
+  The engine only advances t (scaled by playback speed). This makes pause, speed,
+  replay and scrubbing trivially correct: rendering t=17.3 always looks identical.
+
+  Independent educational visualization. Not affiliated with WhatsApp or Meta.
+-->
+<style>
+:root{
+  --bg:#04060c; --panel:rgba(10,16,30,.82); --line:#1a253c; --line2:#26344f;
+  --text:#e2e8f0; --muted:#8b9ab5;
+  --alice:#3b82f6; --bob:#a855f7; --pub:#22d3ee; --priv:#fbbf24; --enc:#22c55e; --srv:#94a3b8; --thr:#ef4444;
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+#bg{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+#app{position:relative;z-index:1;display:flex;flex-direction:column;min-height:100vh}
+button{font-family:inherit}
+
+/* ---------- top bar ---------- */
+.topbar{display:flex;align-items:center;gap:18px;padding:12px 20px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(7,11,22,.95),rgba(4,6,12,.6))}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.16em;font-size:11px;color:var(--muted);text-transform:uppercase;white-space:nowrap}
+.brand .dot{width:10px;height:10px;border-radius:50%;background:var(--enc);box-shadow:0 0 12px var(--enc)}
+.sceneHead{flex:1;min-width:0;border-left:1px solid var(--line);padding-left:18px}
+.sceneHead .num{font:600 11px var(--mono);color:var(--pub);letter-spacing:.22em}
+.sceneHead h1{margin:2px 0 0;font-size:20px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sceneHead p{margin:2px 0 0;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- main layout ---------- */
+.main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:16px;padding:14px 20px 0;align-items:start}
+.main.nopanel{grid-template-columns:minmax(0,1fr)}
+.main.nopanel .panel{display:none}
+.stageWrap{min-width:0;display:flex;flex-direction:column;gap:10px}
+.stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:16px;overflow:hidden;
+  background:radial-gradient(ellipse at 50% 38%,#0e1a33 0%,#070c18 55%,#03050a 100%);
+  border:1px solid var(--line);box-shadow:0 0 0 1px rgba(34,211,238,.04) inset,0 40px 90px -40px #000}
+.stage::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(255,255,255,.012) 0 1px,transparent 1px 3px),
+             radial-gradient(ellipse at center,transparent 60%,rgba(0,0,0,.55) 100%)}
+.stage > svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+
+/* ---------- caption bar ---------- */
+.caption{min-height:66px;padding:12px 14px 12px 18px;border-radius:12px;background:var(--panel);border:1px solid var(--line);display:flex;align-items:center;gap:14px}
+.caption .txt{flex:1;font-size:17px;line-height:1.45;transition:opacity .25s ease}
+.caption .txt.fade{opacity:0}
+.explainBtn{flex:none;display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 14px;border-radius:10px;border:1px solid rgba(34,211,238,.35);background:rgba(34,211,238,.08);color:#a5f3fc;font:600 13px var(--sans);cursor:pointer;max-width:290px}
+.explainBtn span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.explainBtn:hover{background:rgba(34,211,238,.16)}
+.explainBtn svg{flex:none}
+
+/* ---------- side panel ---------- */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;display:flex;flex-direction:column;max-height:calc(100vh - 190px);position:sticky;top:14px;overflow:hidden}
+.tabs{display:flex;border-bottom:1px solid var(--line);flex:none}
+.tab{flex:1;padding:12px 6px;background:none;border:0;color:var(--muted);font:650 11px var(--sans);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;border-bottom:2px solid transparent}
+.tab:hover{color:var(--text)}
+.tab.on{color:var(--text);border-bottom-color:var(--pub)}
+.panelBody{padding:16px 18px 22px;overflow:auto;font-size:14px;line-height:1.62;color:#cbd5e1}
+.panelBody h3{margin:18px 0 6px;font-size:13px;color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.panelBody h3:first-child{margin-top:0}
+.panelBody p{margin:0 0 10px}
+.panelBody ul{margin:0 0 10px;padding-left:18px}
+.panelBody li{margin:3px 0}
+.panelBody code,.mono{font-family:var(--mono);font-size:12.5px;color:#e2e8f0;background:#0d1627;border:1px solid var(--line);padding:1px 5px;border-radius:5px}
+.panelBody a{color:var(--pub)}
+.f{font-family:var(--mono);font-size:12.8px;line-height:1.7;background:#060c19;border:1px solid var(--line2);border-left:3px solid var(--pub);border-radius:8px;padding:9px 12px;margin:8px 0 12px;color:#e2e8f0;white-space:pre-wrap;overflow-wrap:anywhere}
+.f.pre{white-space:pre;overflow-x:auto;overflow-wrap:normal}
+.note{background:rgba(251,191,36,.06);border:1px solid rgba(251,191,36,.25);border-radius:8px;padding:9px 12px;margin:10px 0;color:#fde68a;font-size:13px}
+.warn{background:rgba(239,68,68,.07);border:1px solid rgba(239,68,68,.3);border-radius:8px;padding:9px 12px;margin:10px 0;color:#fecaca;font-size:13px}
+.b{display:inline-block;font:700 9.5px var(--sans);letter-spacing:.08em;text-transform:uppercase;padding:2px 7px;border-radius:99px;margin:0 4px 4px 0;vertical-align:1px}
+.b.doc{background:rgba(34,197,94,.14);color:#86efac;border:1px solid rgba(34,197,94,.35)}
+.b.gen{background:rgba(34,211,238,.12);color:#a5f3fc;border:1px solid rgba(34,211,238,.35)}
+.b.und{background:rgba(239,68,68,.12);color:#fca5a5;border:1px solid rgba(239,68,68,.35)}
+.b.edu{background:rgba(251,191,36,.12);color:#fde68a;border:1px solid rgba(251,191,36,.35)}
+.kp{color:var(--pub)} .kv{color:var(--priv)} .ke{color:var(--enc)} .kt{color:var(--thr)}
+details{border:1px solid var(--line2);border-radius:10px;padding:8px 12px;margin:10px 0;background:#070d1a}
+details summary{cursor:pointer;font-weight:650;color:var(--text)}
+details[open] summary{margin-bottom:8px}
+table.t{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0 12px}
+table.t td,table.t th{border-bottom:1px solid var(--line);padding:5px 4px;text-align:left;vertical-align:top}
+table.t th{color:var(--muted);font-weight:600}
+.hex{font-family:var(--mono);font-size:11.5px;word-break:break-all;color:#cbd5e1}
+.ok{color:var(--enc);font-weight:700} .bad{color:var(--thr);font-weight:700}
+
+/* ---------- controls ---------- */
+.controls{position:sticky;bottom:0;z-index:5;padding:12px 20px 14px;margin-top:12px;background:linear-gradient(0deg,rgba(4,6,12,.98) 72%,rgba(4,6,12,0));display:flex;flex-direction:column;gap:9px}
+.ctrlRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{height:38px;min-width:38px;padding:0 12px;border-radius:10px;border:1px solid var(--line2);background:#0b1323;color:var(--text);cursor:pointer;font:600 13px var(--sans);display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:background .15s,border-color .15s}
+.btn:hover{border-color:#3a4d73;background:#111c33}
+.btn:focus-visible,.tab:focus-visible,.seg:focus-visible,.speed button:focus-visible,.explainBtn:focus-visible{outline:2px solid var(--pub);outline-offset:2px}
+.btn.primary{background:var(--enc);color:#03140a;border-color:transparent;min-width:104px;box-shadow:0 0 24px -6px var(--enc)}
+.btn.primary:hover{background:#4ade80}
+.btn svg{width:16px;height:16px}
+.sep{width:1px;height:24px;background:var(--line2);margin:0 4px}
+.time{font:500 12px var(--mono);color:var(--muted);margin-left:auto;white-space:nowrap}
+.speed{display:flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden;height:38px}
+.speed button{background:#0b1323;border:0;color:var(--muted);font:600 12px var(--mono);padding:0 10px;cursor:pointer}
+.speed button+button{border-left:1px solid var(--line2)}
+.speed button.on{background:#13233f;color:var(--pub)}
+.timeline{display:flex;gap:4px;height:36px}
+.seg{position:relative;background:#0a1221;border:1px solid var(--line);border-radius:7px;cursor:pointer;overflow:hidden;min-width:0;padding:0}
+.seg .fill{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,rgba(34,197,94,.18),rgba(34,197,94,.42));border-right:2px solid var(--enc)}
+.seg.done .fill{width:100%;border-right:0;background:rgba(34,197,94,.14)}
+.seg .lbl{position:relative;display:block;font:600 10.5px var(--sans);color:var(--muted);padding:0 7px;line-height:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.seg .lbl b{font-family:var(--mono);color:#5b6b8a;margin-right:5px}
+.seg.on{border-color:rgba(34,197,94,.7)}
+.seg.on .lbl{color:var(--text)}
+.seg:hover{border-color:var(--line2)}
+
+/* ---------- intro overlay ---------- */
+.intro{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;
+  background:radial-gradient(ellipse at center,rgba(6,12,26,.55),rgba(2,4,9,.94));transition:opacity .8s ease}
+.intro.hide{opacity:0;pointer-events:none}
+.intro .kicker{font:600 12px var(--mono);letter-spacing:.35em;color:var(--enc);text-transform:uppercase;margin-bottom:14px}
+.intro h2{margin:0;font-size:clamp(26px,4.6vw,60px);line-height:1.04;letter-spacing:-.025em;font-weight:750;
+  background:linear-gradient(90deg,#93c5fd,#e2e8f0 40%,#d8b4fe);-webkit-background-clip:text;background-clip:text;color:transparent}
+.intro p{max-width:640px;color:#a3b1c9;font-size:clamp(13px,1.5vw,17px);line-height:1.55;margin:14px auto 22px}
+.intro .go{height:52px;padding:0 28px;border-radius:99px;border:0;background:var(--enc);color:#03140a;font:700 16px var(--sans);cursor:pointer;display:inline-flex;align-items:center;gap:10px;box-shadow:0 0 50px -8px var(--enc)}
+.intro .go:hover{background:#4ade80}
+.intro .meta{margin-top:16px;font:500 11.5px var(--mono);color:#64748b}
+.intro .legend{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;margin-top:14px;font-size:12px;color:#94a3b8}
+.intro .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+
+/* ---------- explain modal ---------- */
+.modal{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,4,10,.72);backdrop-filter:blur(6px)}
+.modal.open{display:flex}
+.modalCard{width:min(640px,100%);max-height:86vh;overflow:auto;background:#081022;border:1px solid var(--line2);border-radius:18px;box-shadow:0 30px 80px -20px #000,0 0 0 1px rgba(34,211,238,.08);padding:22px 24px}
+.modalCard .k{font:600 11px var(--mono);letter-spacing:.22em;color:var(--pub);text-transform:uppercase}
+.modalCard h2{margin:6px 0 12px;font-size:22px}
+.modalCard .body{font-size:15px;line-height:1.65;color:#cbd5e1}
+.modalCard .row{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+
+/* ---------- responsive ---------- */
+@media (max-width:1180px){
+  .main{grid-template-columns:minmax(0,1fr)}
+  .panel{position:static;max-height:none}
+}
+@media (max-width:720px){
+  .topbar{padding:10px 16px;gap:12px}
+  .brand .txt{display:none}
+  .sceneHead{padding-left:12px}
+  .sceneHead h1{font-size:16px}
+  .sceneHead p{display:none}
+  .main{padding:10px 16px 0}
+  .caption{flex-direction:column;align-items:stretch;gap:10px;padding:12px 14px}
+  .caption .txt{font-size:15px}
+  .explainBtn{max-width:none;justify-content:center}
+  .controls{padding:10px 16px 12px}
+  .btn .bl{display:none}
+  .btn{padding:0 10px}
+  .time{margin-left:0;width:100%;order:9}
+  .seg .lbl{padding:0;text-align:center}
+  .seg .lbl .t{display:none}
+  .seg .lbl b{margin:0;color:inherit}
+  .timeline{gap:3px}
+}
+/* ---------- fit-to-screen layout (desktop / laptop / tablet landscape) ----------
+   The whole app fills exactly one viewport at 100% zoom: no page scrolling.
+   The stage keeps 16:9 and scales to whichever of width/height is the limit
+   (container query units), and the side panel scrolls internally. */
+.stageBox{position:relative}
+@media (min-width:900px) and (min-height:540px){
+  html,body{height:100%;overflow:hidden}
+  #app{height:100vh;height:100dvh;min-height:0}
+  .topbar{padding:8px 20px}
+  .main{min-height:0;grid-template-columns:minmax(0,1fr) clamp(290px,25vw,390px);align-items:stretch;padding:10px 20px 0;gap:14px}
+  .main.nopanel{grid-template-columns:minmax(0,1fr)}
+  .stageWrap{min-height:0;gap:8px}
+  .stageBox{flex:1;min-height:0;container-type:size;display:flex;align-items:center;justify-content:center}
+  .stage{width:min(100cqw, calc(100cqh * 16 / 9));flex:none}
+  .caption{min-height:0;padding:9px 12px 9px 16px}
+  .caption .txt{font-size:clamp(14px,1.15vw,17px)}
+  .panel{position:static;max-height:none;min-height:0;height:100%}
+  .controls{position:static;margin-top:8px;padding:0 20px 10px;gap:7px;background:none}
+  .btn,.speed{height:34px}
+  .timeline{height:30px}
+  .seg .lbl{line-height:28px}
+}
+@media (min-width:900px) and (min-height:540px) and (max-height:760px){
+  .sceneHead p{display:none}
+  .caption .txt{font-size:14px;line-height:1.35}
+  .explainBtn{height:32px}
+}
+@media (prefers-reduced-motion:reduce){ .intro{transition:none} }
+</style>
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+<div id="app">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span><span class="txt">E2EE · <b style="color:var(--enc)">A message's journey</b></span></div>
+    <div class="sceneHead">
+      <div class="num" id="sceneNum">SCENE 01 / 12</div>
+      <h1 id="sceneTitle">—</h1>
+      <p id="sceneSub"></p>
+    </div>
+    <button class="btn" id="panelToggle" title="Show/hide technical panel (T)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span class="bl">Panel</span></button>
+  </header>
+
+  <main class="main" id="main">
+    <section class="stageWrap">
+      <div class="stageBox">
+      <div class="stage" id="stage">
+        <svg id="svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animated encryption scene"><g id="layer"></g></svg>
+        <div class="intro" id="intro">
+          <div class="kicker">A cinematic technical documentary</div>
+          <h2>The Journey of<br>One Message</h2>
+          <p>Follow <b style="color:#93c5fd">Alice</b>'s message to <b style="color:#d8b4fe">Bob</b> through every cryptographic step of WhatsApp's end-to-end encryption, from key generation to the Double Ratchet. The mathematics is real, and the numbers you'll see are computed live in your browser.</p>
+          <button class="go" id="goBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Begin the journey</button>
+          <div class="legend">
+            <span><i style="background:var(--alice)"></i>Alice</span><span><i style="background:var(--bob)"></i>Bob</span>
+            <span><i style="background:var(--pub)"></i>Public key</span><span><i style="background:var(--priv)"></i>Private / secret key</span>
+            <span><i style="background:var(--enc)"></i>Encrypted data</span><span><i style="background:var(--srv)"></i>Server</span><span><i style="background:var(--thr)"></i>Threat</span>
+          </div>
+          <div class="meta">12 scenes · about 10 minutes · Space = play/pause · ← → = scenes · R = replay<br>Independent educational visualization. Not affiliated with WhatsApp or Meta.</div>
+        </div>
+      </div>
+      </div>
+      <div class="caption">
+        <div class="txt" id="caption">Press <b>Begin the journey</b> to start.</div>
+        <button class="explainBtn" id="explainBtn" title="Pause and explain the current step"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v5h1"/></svg><span id="explainLbl">Explain this step</span></button>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel" aria-label="Technical explanations">
+      <div class="tabs" role="tablist">
+        <button class="tab on" data-tab="tech" role="tab">Technical</button>
+        <button class="tab" data-tab="math" role="tab">Go deeper · Math</button>
+        <button class="tab" data-tab="lab" role="tab">Live lab</button>
+      </div>
+      <div class="panelBody" id="panelBody"></div>
+    </aside>
+  </main>
+
+  <footer class="controls">
+    <div class="ctrlRow">
+      <button class="btn" id="restartBtn" title="Restart entire journey"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span class="bl">Restart</span></button>
+      <span class="sep"></span>
+      <button class="btn" id="prevBtn" title="Previous scene (←)"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg><span class="bl">Prev</span></button>
+      <button class="btn primary" id="playBtn" title="Play / Pause (Space)"><svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg><span id="playLbl">Play</span></button>
+      <button class="btn" id="nextBtn" title="Next scene (→)"><span class="bl">Next</span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <button class="btn" id="replayBtn" title="Replay this scene (R)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 4v6h6"/><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/></svg><span class="bl">Replay scene</span></button>
+      <span class="sep"></span>
+      <div class="speed" id="speed" role="group" aria-label="Playback speed">
+        <button data-s="0.5">0.5×</button><button data-s="1" class="on">1×</button><button data-s="1.5">1.5×</button><button data-s="2">2×</button>
+      </div>
+      <div class="time" id="time">00:00 / 00:00</div>
+    </div>
+    <div class="timeline" id="timeline" aria-label="Scene timeline"></div>
+  </footer>
+</div>
+
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+  <div class="modalCard">
+    <div class="k" id="mKicker">Explain this step</div>
+    <h2 id="mTitle"></h2>
+    <div class="body panelBody" id="mBody" style="padding:0"></div>
+    <div class="row">
+      <button class="btn" id="mClose">Close</button>
+      <button class="btn primary" id="mResume"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Resume</button>
+    </div>
+  </div>
+</div>
+<script>
+'use strict';
+/* =====================================================================
+   1. CONSTANTS & MATH HELPERS
+   ===================================================================== */
+const C = {
+  alice:'#3b82f6', bob:'#a855f7', pub:'#22d3ee', priv:'#fbbf24', enc:'#22c55e',
+  srv:'#94a3b8', thr:'#ef4444', txt:'#e2e8f0', mut:'#8b9ab5', dim:'#2a3956', ink:'#060b16'
+};
+const SANS = "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+const NS   = 'http://www.w3.org/2000/svg';
+const MSG  = "Hey Bob, let's meet tomorrow at 10 AM.";
+const MSG2 = ["Hey Bob, let's meet", "tomorrow at 10 AM."];
+const HEXC = '0123456789abcdef';
+
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const ease  = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;   // easeInOutCubic
+const lerp  = (a, b, p) => a + (b - a) * p;
+/** Linear progress of t through [a, a+d], clamped 0..1 */
+const L   = (t, a, d = 1) => clamp((t - a) / d);
+/** Eased progress of t through [a, a+d] */
+const P   = (t, a, d = 1) => ease(L(t, a, d));
+/** Visible window: fades in at a, fades out ending at b */
+const win = (t, a, b, f = .5) => Math.min(P(t, a, f), 1 - P(t, b - f, f));
+/** Integer hash (deterministic pseudo-randomness so animations are pure functions of t) */
+function hash(n) { n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); n ^= n >>> 15; return n >>> 0; }
+/** Point at fraction p along a polyline */
+function along(pts, p) {
+  const seg = []; let tot = 0;
+  for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i-1][0], pts[i][1] - pts[i-1][1]); seg.push(d); tot += d; }
+  let r = clamp(p) * tot;
+  for (let i = 0; i < seg.length; i++) {
+    if (r <= seg[i] || i === seg.length - 1) { const q = seg[i] ? clamp(r / seg[i]) : 1; return [lerp(pts[i][0], pts[i+1][0], q), lerp(pts[i][1], pts[i+1][1], q)]; }
+    r -= seg[i];
+  }
+  return pts[0];
+}
+/** Point on a quadratic arc from (x1,y1) to (x2,y2) bulging by h */
+function arcPt(x1, y1, x2, y2, h, p) {
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2 - h, q = 1 - p;
+  return [q*q*x1 + 2*q*p*cx + p*p*x2, q*q*y1 + 2*q*p*cy + p*p*y2];
+}
+/** Visual scramble from one string to another (purely cosmetic transition; end state is the real value) */
+function morph(src, dst, p, seed = 1) {
+  const n = Math.max(src.length, dst.length), fr = Math.floor(p * 50); let out = '';
+  for (let i = 0; i < n; i++) {
+    const th = (hash(i * 7 + seed) % 1000) / 1000 * .65, a = src[i] ?? ' ', b = dst[i] ?? ' ';
+    if (p <= th) out += a; else if (p < th + .3) out += HEXC[hash(i * 13 + fr * 7 + seed) % 16]; else out += b;
+  }
+  return out.replace(/\s+$/, '');
+}
+const morphLines = (A, B, p, s = 1) => A.map((a, i) => morph(a, B[i] || '', p, s + i * 101)).join('\n');
+const wrap2 = s => s.length <= 19 ? s : s.slice(0, 19) + '\n' + s.slice(20);
+
+/* =====================================================================
+   2. SVG PRIMITIVES
+   Every builder returns an object whose `.g` is the root <g>; op()/pos()
+   accept either an element or such an object.
+   ===================================================================== */
+const N = e => (e && e.g) ? e.g : e;
+function E(tag, attrs = {}, par) { const el = document.createElementNS(NS, tag); for (const k in attrs) if (attrs[k] != null) el.setAttribute(k, attrs[k]); if (par) par.appendChild(el); return el; }
+function G(par, x = 0, y = 0, s = 1) { const g = E('g', {}, par); pos(g, x, y, s); return g; }
+/** Set transform (cached to avoid redundant DOM writes) */
+function pos(el, x, y, s = 1, r = 0) {
+  el = N(el); const v = `translate(${x.toFixed(1)},${y.toFixed(1)})` + (s !== 1 ? ` scale(${s.toFixed(3)})` : '') + (r ? ` rotate(${r.toFixed(1)})` : '');
+  if (el._t !== v) { el._t = v; el.setAttribute('transform', v); }
+}
+/** Set opacity (cached); fully transparent elements are hidden for performance */
+function op(el, v) {
+  el = N(el); v = Math.round(clamp(v) * 1000) / 1000; if (el._o === v) return; el._o = v;
+  el.setAttribute('opacity', v); el.style.visibility = v <= 0.002 ? 'hidden' : 'visible';
+}
+function attr(el, k, v) { el = N(el); const key = '_a_' + k; if (el[key] === v) return; el[key] = v; el.setAttribute(k, v); }
+function T(par, x, y, str, o = {}) {
+  const el = E('text', { x, y, 'font-size': o.size || 20, fill: o.fill || C.txt, 'text-anchor': o.anchor || 'middle',
+    'font-weight': o.weight || 400, 'font-family': o.mono ? MONO : SANS, 'letter-spacing': o.ls, opacity: o.op }, par);
+  el._lh = o.lh || 1.28; setText(el, str); return el;
+}
+/** Set (possibly multi-line) text; lines are split on \n into <tspan>s */
+function setText(el, str) {
+  str = String(str); if (el._s === str) return; el._s = str;
+  const lines = str.split('\n');
+  if (lines.length === 1) { el.textContent = str; return; }
+  el.textContent = ''; const x = el.getAttribute('x'), sz = +el.getAttribute('font-size');
+  lines.forEach((ln, i) => { const ts = E('tspan', { x, dy: i ? sz * el._lh : 0 }, el); ts.textContent = ln || ' '; });
+}
+function R(par, x, y, w, h, o = {}) {
+  return E('rect', { x, y, width: w, height: h, rx: o.rx ?? 10, fill: o.fill || 'none', stroke: o.stroke, 'stroke-width': o.sw,
+    'stroke-dasharray': o.dash, opacity: o.op, filter: o.glow ? `url(#${o.glow === true ? 'glowS' : o.glow})` : null }, par);
+}
+function Ln(par, x1, y1, x2, y2, col, o = {}) {
+  return E('line', { x1, y1, x2, y2, stroke: col, 'stroke-width': o.sw || 2, 'stroke-dasharray': o.dash, 'stroke-linecap': 'round',
+    'marker-end': o.arrow ? `url(#ar-${o.arrow})` : null, opacity: o.op }, par);
+}
+function Pth(par, d, col, o = {}) {
+  return E('path', { d, stroke: col, fill: o.fill || 'none', 'stroke-width': o.sw || 2, 'stroke-dasharray': o.dash, 'stroke-linecap': 'round',
+    'stroke-linejoin': 'round', 'marker-end': o.arrow ? `url(#ar-${o.arrow})` : null, opacity: o.op, filter: o.glow ? 'url(#glowS)' : null }, par);
+}
+/** Progressive "draw-on" for a solid path/line */
+function drawOn(el, p) {
+  if (el._len == null) { el._len = el.getTotalLength ? el.getTotalLength() : 100; el.setAttribute('stroke-dasharray', el._len); }
+  attr(el, 'stroke-dashoffset', (el._len * (1 - clamp(p))).toFixed(1)); op(el, p > 0 ? 1 : 0);
+}
+/** Marching-ants motion for dashed lines */
+function flow(el, t, spd = 30) { attr(el, 'stroke-dashoffset', (-(t * spd) % 1000).toFixed(1)); }
+function line2(el, x1, y1, x2, y2) { attr(el, 'x1', x1.toFixed(1)); attr(el, 'y1', y1.toFixed(1)); attr(el, 'x2', x2.toFixed(1)); attr(el, 'y2', y2.toFixed(1)); }
+
+/** Smartphone. `screen` is a child group whose origin is the screen centre (screen spans ±100 × ±200). */
+function phone(par, cx, cy, col, name, s = 1) {
+  const g = G(par, cx, cy, s);
+  E('rect', { x: -116, y: -226, width: 232, height: 452, rx: 36, fill: '#0a1120', stroke: col, 'stroke-width': 3, filter: 'url(#glowS)' }, g);
+  E('rect', { x: -101, y: -201, width: 202, height: 402, rx: 20, fill: '#050a14', stroke: '#152036' }, g);
+  E('rect', { x: -28, y: -216, width: 56, height: 7, rx: 3.5, fill: '#1e293b' }, g);
+  E('rect', { x: -101, y: -201, width: 202, height: 46, rx: 20, fill: col, opacity: .16 }, g);
+  E('circle', { cx: -72, cy: -178, r: 12, fill: name === 'Alice' ? C.bob : C.alice, opacity: .85 }, g);
+  T(g, -52, -173, name === 'Alice' ? 'Bob' : 'Alice', { size: 15, anchor: 'start', weight: 650 });
+  T(g, 0, 266, name.toUpperCase(), { size: 22, fill: col, weight: 750, ls: 5 });
+  const screen = G(g, 0, 0);
+  return { g, screen };
+}
+/** Server rack with blinking LEDs */
+function server(par, x, y, s = 1, label = 'WhatsApp Server') {
+  const g = G(par, x, y, s), leds = [];
+  for (let i = 0; i < 3; i++) {
+    const yy = -110 + i * 76;
+    E('rect', { x: -110, y: yy, width: 220, height: 62, rx: 10, fill: '#0c1322', stroke: '#475569', 'stroke-width': 2 }, g);
+    for (let j = 0; j < 4; j++) E('rect', { x: -92 + j * 22, y: yy + 13, width: 14, height: 36, rx: 3, fill: '#1a2436' }, g);
+    for (let j = 0; j < 3; j++) leds.push(E('circle', { cx: 48 + j * 20, cy: yy + 31, r: 5, fill: j === 2 ? C.enc : '#38bdf8' }, g));
+  }
+  const lab = T(g, 0, 150, label, { size: 20, fill: C.srv, weight: 650, ls: 1 });
+  return { g, leds, lab };
+}
+function blink(leds, t) { leds.forEach((l, i) => op(l, Math.sin(t * (2.3 + (i % 5) * .7) + i * 1.9) > -.2 ? 1 : .25)); }
+/** Key glyph */
+function keyIcon(par, x, y, col, label, o = {}) {
+  const g = G(par, x, y, o.s || 1), k = G(g, 0, 0);
+  E('circle', { cx: -20, cy: 0, r: 13, fill: 'none', stroke: col, 'stroke-width': 6 }, k);
+  E('path', { d: 'M-7 0 H30 M20 0 V11 M28 0 V9', stroke: col, 'stroke-width': 6, 'stroke-linecap': 'round', fill: 'none' }, k);
+  if (o.glow !== false) k.setAttribute('filter', 'url(#glowS)');
+  const lab = label ? T(g, 4, o.ly || 38, label, { size: o.ls || 16, fill: col, mono: true, weight: 650 }) : null;
+  return { g, k, lab };
+}
+/** Padlock with an openable shackle */
+function padlock(par, x, y, col, s = 1) {
+  const g = G(par, x, y, s);
+  const sh = E('path', { d: 'M-15 0 V-16 A15 15 0 0 1 15 -16 V0', fill: 'none', stroke: col, 'stroke-width': 7, 'stroke-linecap': 'round' }, g);
+  E('rect', { x: -24, y: -4, width: 48, height: 38, rx: 7, fill: col }, g);
+  E('circle', { cx: 0, cy: 12, r: 5, fill: '#05080f' }, g); E('rect', { x: -2, y: 12, width: 4, height: 11, fill: '#05080f' }, g);
+  return { g, sh };
+}
+function lockOpen(lk, p) { attr(lk.sh, 'transform', `translate(0,${(-11 * p).toFixed(1)}) rotate(${(-28 * p).toFixed(1)} 15 0)`); }
+/** Chat bubble with left-aligned lines */
+function bubble(par, x, y, lines, col, o = {}) {
+  const g = G(par, x, y), w = o.w || 176, h = lines.length * 20 + 18;
+  const r = E('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: 13, fill: col, opacity: o.fo ?? .92 }, g);
+  const t = T(g, -w/2 + 12, -h/2 + 25, lines.join('\n'), { size: o.size || 15, fill: o.tc || '#fff', anchor: 'start', lh: 1.3, mono: o.mono });
+  return { g, t, r };
+}
+/** Data packet card with centred lines */
+function packet(par, x, y, lines, col, o = {}) {
+  const g = G(par, x, y, o.s || 1), sz = o.size || 16, lh = sz * 1.3;
+  const w = o.w || 250, h = o.h || (lines.length * lh + 24);
+  const r = E('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: 10, fill: o.fill || '#0a1120', stroke: col, 'stroke-width': 2.5, filter: o.glow ? 'url(#glowS)' : null }, g);
+  const t = T(g, 0, -(lines.length - 1) * lh / 2 + sz * .36, lines.join('\n'), { size: sz, fill: o.tc || col, mono: o.mono !== false, lh: 1.3 });
+  return { g, t, r, w, h };
+}
+/** Labelled process box; `hi` is an overlay used for highlight */
+function box(par, x, y, w, h, col, title, sub, o = {}) {
+  const g = G(par, x, y);
+  const r = E('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: 12, fill: '#091121', stroke: col, 'stroke-width': 2 }, g);
+  const hi = E('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: 12, fill: col, opacity: 0 }, g);
+  const tt = T(g, 0, sub ? -5 : 7, title, { size: o.size || 19, fill: o.tc || C.txt, weight: 650 });
+  const st = sub != null ? T(g, 0, 20, sub, { size: o.ssize || 13.5, fill: o.sc || C.mut, mono: o.mono }) : null;
+  return { g, r, hi, tt, st, col };
+}
+function hl(b, v) { attr(b.hi, 'opacity', (v * .16).toFixed(3)); attr(b.r, 'stroke-width', (2 + v * 2).toFixed(2)); attr(b.r, 'filter', v > .5 ? 'url(#glowS)' : 'none'); }
+/** Numbered step badge */
+function badge(par, x, y, n, col) { const g = G(par, x, y); E('circle', { r: 15, fill: col }, g); T(g, 0, 6, n, { size: 16, fill: '#04101a', weight: 800 }); return { g }; }
+/** Rounded "token" pill for a named key */
+function tok(par, x, y, label, col, o = {}) {
+  const g = G(par, x, y), w = o.w || 100, h = o.h || 40;
+  const r = E('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: h/2, fill: col, 'fill-opacity': .1, stroke: col, 'stroke-width': 2 }, g);
+  const t = T(g, 0, 6, label, { size: o.size || 17, fill: col, mono: true, weight: 650 });
+  return { g, r, t };
+}
+function glowTok(tk, v) { attr(tk.r, 'fill-opacity', (.1 + v * .35).toFixed(3)); attr(tk.r, 'filter', v > .3 ? 'url(#glowS)' : 'none'); }
+/** Hooded interceptor */
+function attacker(par, x, y, s = 1, label = 'Interceptor') {
+  const g = G(par, x, y, s);
+  E('path', { d: 'M-38 42 C-38 -10 -27 -46 0 -50 C27 -46 38 -10 38 42 Z', fill: '#1b0a10', stroke: C.thr, 'stroke-width': 2.5 }, g);
+  E('ellipse', { cx: 0, cy: -6, rx: 20, ry: 22, fill: '#000' }, g);
+  const eyes = G(g, 0, -8);
+  E('circle', { cx: -8, cy: 0, r: 3.6, fill: C.thr, filter: 'url(#glowS)' }, eyes); E('circle', { cx: 8, cy: 0, r: 3.6, fill: C.thr, filter: 'url(#glowS)' }, eyes);
+  const lab = label ? T(g, 0, 68, label, { size: 15, fill: C.thr, weight: 650, ls: 1 }) : null;
+  return { g, eyes, lab };
+}
+/** Glowing orb (shared secrets) */
+function orb(par, x, y, r, grad, col) {
+  const g = G(par, x, y);
+  E('circle', { r: r * 2.4, fill: `url(#${grad})` }, g);
+  E('circle', { r, fill: col, filter: 'url(#glow)' }, g);
+  E('circle', { r: r * .42, cx: -r * .25, cy: -r * .25, fill: '#fff', opacity: .55 }, g);
+  return { g };
+}
+/** Radial particle burst; drive with burstU(b, p) */
+function burst(par, x, y, col, n = 14) { const g = G(par, x, y), ps = []; for (let i = 0; i < n; i++) ps.push(E('circle', { r: 3, fill: col }, g)); return { g, ps }; }
+function burstU(b, p) {
+  op(b.g, p > 0 && p < 1 ? 1 : 0); if (!(p > 0 && p < 1)) return;
+  b.ps.forEach((c, i) => { const a = i / b.ps.length * Math.PI * 2 + (i % 2) * .2, d = 12 + 70 * ease(p) * (.7 + (i % 3) * .15);
+    attr(c, 'cx', (Math.cos(a) * d).toFixed(1)); attr(c, 'cy', (Math.sin(a) * d).toFixed(1)); attr(c, 'opacity', (1 - p).toFixed(2)); });
+}
+/** Glowing, marching dashed boundary */
+function shield(par, x, y, w, h, col, o = {}) {
+  return E('rect', { x: x - w/2, y: y - h/2, width: w, height: h, rx: o.rx ?? 28, fill: o.fill || 'none', stroke: col, 'stroke-width': o.sw || 2.5,
+    'stroke-dasharray': o.dash || '12 9', filter: o.noglow ? null : 'url(#glow)' }, par);
+}
+/** Round avatar */
+function avatar(par, x, y, col, letter, name, s = 1) {
+  const g = G(par, x, y, s);
+  E('circle', { r: 40, fill: col, 'fill-opacity': .18, stroke: col, 'stroke-width': 3, filter: 'url(#glowS)' }, g);
+  T(g, 0, 11, letter, { size: 32, fill: col, weight: 800 });
+  const lab = name ? T(g, 0, 70, name, { size: 18, fill: col, weight: 700, ls: 2 }) : null;
+  return { g, lab };
+}
+/** Small eye icon (server operator gaze) */
+function eyeIcon(par, x, y, col) {
+  const g = G(par, x, y);
+  E('path', { d: 'M-34 0 Q0 -30 34 0 Q0 30 -34 0 Z', fill: 'none', stroke: col, 'stroke-width': 3 }, g);
+  E('circle', { r: 10, fill: col, filter: 'url(#glowS)' }, g);
+  return { g };
+}
+/** Banner pill */
+function banner(par, x, y, w, text, col, fill, o = {}) {
+  const g = G(par, x, y);
+  E('rect', { x: -w/2, y: -32, width: w, height: 64, rx: 32, fill, stroke: col, 'stroke-width': 2, 'stroke-dasharray': o.dash }, g);
+  const t = T(g, 0, 8, text, { size: o.size || 24, fill: o.tc || col, weight: 700, ls: o.ls });
+  return { g, t };
+}
+/** Check / cross marks */
+function check(par, x, y, col = C.enc, s = 1) { const g = G(par, x, y, s); E('circle', { r: 18, fill: col, 'fill-opacity': .15, stroke: col, 'stroke-width': 2.5 }, g); E('path', { d: 'M-8 0 L-2 7 L9 -7', stroke: col, 'stroke-width': 4, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g); return { g }; }
+function cross(par, x, y, col = C.thr, s = 1) { const g = G(par, x, y, s); E('circle', { r: 18, fill: col, 'fill-opacity': .15, stroke: col, 'stroke-width': 2.5 }, g); E('path', { d: 'M-7 -7 L7 7 M7 -7 L-7 7', stroke: col, 'stroke-width': 4, 'stroke-linecap': 'round' }, g); return { g }; }
+
+function initDefs(svg) {
+  const d = E('defs', {}, svg);
+  const filt = (id, sd) => { const f = E('filter', { id, x: '-60%', y: '-60%', width: '220%', height: '220%' }, d);
+    E('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: sd, result: 'b' }, f); const m = E('feMerge', {}, f); E('feMergeNode', { in: 'b' }, m); E('feMergeNode', { in: 'SourceGraphic' }, m); };
+  filt('glow', 7); filt('glowS', 2.6);
+  const cols = { pub: C.pub, priv: C.priv, enc: C.enc, srv: C.srv, thr: C.thr, alice: C.alice, bob: C.bob, txt: C.txt, mut: C.mut };
+  for (const k in cols) { const m = E('marker', { id: 'ar-' + k, viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' }, d); E('path', { d: 'M0 0 L10 5 L0 10 z', fill: cols[k] }, m); }
+  [['og-enc', C.enc], ['og-priv', C.priv], ['og-pub', C.pub], ['og-thr', C.thr]].forEach(([id, c]) => {
+    const rg = E('radialGradient', { id }, d); E('stop', { offset: '0%', 'stop-color': c, 'stop-opacity': .55 }, rg); E('stop', { offset: '100%', 'stop-color': c, 'stop-opacity': 0 }, rg); });
+}
+
+/* =====================================================================
+   3. LIVE CRYPTO LAB
+   Real primitives via WebCrypto: X25519, HKDF-SHA256, HMAC-SHA256, AES-256-CBC.
+   The *structure* follows WhatsApp's published whitepaper / the Signal specs.
+   Simplifications: no network, no real signatures, illustrative HKDF info strings.
+   ===================================================================== */
+const LAB = { ready: false, status: 'Computing…', x25519: false, rand: new Uint8Array(32), hx: {} };
+try { crypto.getRandomValues(LAB.rand); } catch (e) { for (let i = 0; i < 32; i++) LAB.rand[i] = hash(i + 7) & 255; }
+const toHex = (u8, sep = '') => Array.from(u8, b => b.toString(16).padStart(2, '0')).join(sep);
+/** Short hex for display: first n bytes, or dots while computing */
+function hx(name, n = 6, sep = '') { const v = LAB.hx[name]; return v ? toHex(v.slice(0, n), sep) + '…' : '·'.repeat(n * (sep ? 3 : 2)); }
+function hexLines(name, perLine = 8, lines = 2) {
+  const v = LAB.hx[name]; const out = [];
+  for (let i = 0; i < lines; i++) out.push(v ? toHex(v.slice(i * perLine, (i + 1) * perLine), ' ') + (i === lines - 1 ? ' …' : '') : '·· '.repeat(perLine).trim());
+  return out;
+}
+const cat = (...a) => { const n = a.reduce((s, x) => s + x.length, 0), o = new Uint8Array(n); let i = 0; a.forEach(x => { o.set(x, i); i += x.length; }); return o; };
+async function runLab() {
+  const S = crypto && crypto.subtle; const enc = new TextEncoder();
+  if (!S) { LAB.status = 'WebCrypto is unavailable in this context, so values shown are placeholders.'; return; }
+  const hkdf = async (ikm, salt, info, len) => new Uint8Array(await S.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode(info) }, await S.importKey('raw', ikm, 'HKDF', false, ['deriveBits']), len * 8));
+  const hmac = async (key, data) => new Uint8Array(await S.sign('HMAC', await S.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), data));
+  const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+  try {
+    const H = LAB.hx;
+    // --- X3DH key agreement (real X25519 if supported) ---
+    let A = {}, B = {};
+    try {
+      const gen = () => S.generateKey({ name: 'X25519' }, true, ['deriveBits']);
+      const dh = async (priv, pub) => new Uint8Array(await S.deriveBits({ name: 'X25519', public: pub.publicKey }, priv.privateKey, 256));
+      const raw = async k => new Uint8Array(await S.exportKey('raw', k.publicKey));
+      const [IKA, EKA, IKB, SPKB, OPKB] = await Promise.all([gen(), gen(), gen(), gen(), gen()]);
+      [H.IKA, H.EKA, H.IKB, H.SPKB, H.OPKB] = await Promise.all([IKA, EKA, IKB, SPKB, OPKB].map(raw));
+      // Alice's view (her private keys + Bob's public keys)
+      A = { d1: await dh(IKA, SPKB), d2: await dh(EKA, IKB), d3: await dh(EKA, SPKB), d4: await dh(EKA, OPKB) };
+      // Bob's view (his private keys + Alice's public keys)
+      B = { d1: await dh(SPKB, IKA), d2: await dh(IKB, EKA), d3: await dh(SPKB, EKA), d4: await dh(OPKB, EKA) };
+      LAB.x25519 = true;
+    } catch (e) {
+      // Fallback: browser lacks X25519 in WebCrypto. Values become random placeholders (clearly labelled).
+      ['IKA', 'EKA', 'IKB', 'SPKB', 'OPKB'].forEach(k => H[k] = rnd(32));
+      A = { d1: rnd(32), d2: rnd(32), d3: rnd(32), d4: rnd(32) }; B = { ...A };
+    }
+    for (let i = 1; i <= 4; i++) { H['DHa' + i] = A['d' + i]; H['DHb' + i] = B['d' + i]; }
+    // X3DH: SK = HKDF(F || DH1 || DH2 || DH3 || DH4), F = 32 × 0xFF for X25519 (Signal X3DH spec §2.2)
+    const F = new Uint8Array(32).fill(0xff), zero = new Uint8Array(32);
+    const skA = await hkdf(cat(F, A.d1, A.d2, A.d3, A.d4), zero, 'demo-x3dh', 64);
+    const skB = await hkdf(cat(F, B.d1, B.d2, B.d3, B.d4), zero, 'demo-x3dh', 64);
+    H.SKa = skA; H.SKb = skB; H.RK = skA.slice(0, 32); H.CK0 = skA.slice(32, 64);
+    LAB.match = toHex(skA) === toHex(skB);
+    // --- Symmetric-key ratchet: MK_n = HMAC(CK_n, 0x01), CK_{n+1} = HMAC(CK_n, 0x02) ---
+    let ck = H.CK0;
+    for (let i = 0; i < 4; i++) { H['MK' + i] = await hmac(ck, new Uint8Array([1])); ck = await hmac(ck, new Uint8Array([2])); H['CK' + (i + 1)] = ck; }
+    // --- Message key expansion: 80 bytes = AES-256 key | HMAC-SHA256 key | IV (WhatsApp whitepaper) ---
+    const mk80 = await hkdf(H.MK0, zero, 'demo-message-keys', 80);
+    H.AESK = mk80.slice(0, 32); H.MACK = mk80.slice(32, 64); H.IV = mk80.slice(64, 80);
+    const pt = enc.encode(MSG);
+    const aes = await S.importKey('raw', H.AESK, 'AES-CBC', false, ['encrypt', 'decrypt']);
+    H.CT = new Uint8Array(await S.encrypt({ name: 'AES-CBC', iv: H.IV }, aes, pt));
+    // Header (illustrative encoding): sender ratchet public key | message number N | previous chain length PN
+    H.HDR = cat(H.EKA, new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]));
+    const AD = cat(H.IKA, H.IKB);                    // associated data = both identity keys
+    H.MAC = (await hmac(H.MACK, cat(AD, H.HDR, H.CT))).slice(0, 8);   // truncated tag (libsignal style)
+    // --- Bob: verify then decrypt ---
+    const mac2 = (await hmac(H.MACK, cat(AD, H.HDR, H.CT))).slice(0, 8);
+    LAB.macOk = toHex(mac2) === toHex(H.MAC);
+    const dec = new TextDecoder().decode(await S.decrypt({ name: 'AES-CBC', iv: H.IV }, aes, H.CT));
+    LAB.decrypted = dec; LAB.roundtrip = dec === MSG;
+    LAB.status = LAB.x25519 ? 'All values computed live in your browser with WebCrypto.' :
+      'Your browser lacks WebCrypto X25519, so key-agreement values are random placeholders. HKDF, HMAC and AES values are real.';
+    LAB.ready = true;
+  } catch (e) {
+    LAB.status = 'Live computation failed (' + e.message + '). Values shown are placeholders.';
+  }
+  if (typeof onLabReady === 'function') onLabReady();
+}
+
+/* Toy elliptic curve for Scene 3: y² = x³ + 3x + 2 over F_97. Its group has 103 points (prime),
+   so every non-identity point generates the whole group. EDUCATIONAL ONLY. */
+const TOY = (() => {
+  const p = 97, a = 3, b = 2, md = v => ((v % p) + p) % p;
+  const inv = v => { let r = 1, base = md(v), e = p - 2; while (e) { if (e & 1) r = r * base % p; base = base * base % p; e >>= 1; } return r; };
+  const add = (P1, Q) => {
+    if (!P1) return Q; if (!Q) return P1;
+    if (P1[0] === Q[0] && md(P1[1] + Q[1]) === 0) return null;
+    const l = (P1[0] === Q[0] && P1[1] === Q[1]) ? md((3 * P1[0] * P1[0] + a) * inv(2 * P1[1])) : md((Q[1] - P1[1]) * inv(Q[0] - P1[0]));
+    const x = md(l * l - P1[0] - Q[0]); return [x, md(l * (P1[0] - x) - P1[1])];
+  };
+  const pts = []; for (let x = 0; x < p; x++) for (let y = 0; y < p; y++) if (md(y * y - (x * x * x + a * x + b)) === 0) pts.push([x, y]);
+  const G0 = pts.find(q => q[0] === 3) || pts[5];
+  const mult = [null, G0]; for (let k = 2; k <= 103; k++) mult.push(add(mult[k - 1], G0));
+  return { p, a, b, pts, G: G0, mult, order: pts.length + 1, secret: 57 };
+})();
+</script>
+<script>
+/* =====================================================================
+   4. SCENES
+   Each scene: { short, title, sub, dur, captions:[[t,text]], steps:[[t,title,html]],
+                 tech:html, math:html, build(g)->o, update(o,t) }
+   ===================================================================== */
+const SCENES = [];
+
+/* ---------------------------------------------------------------------
+   SCENE 1: The world before encryption
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Before', title: 'The world before encryption', sub: 'A message, three machines, and one uncomfortable question', dur: 38,
+  captions: [
+    [0, 'Meet <b style="color:#93c5fd">Alice</b> and <b style="color:#d8b4fe">Bob</b>. Alice is about to send Bob a WhatsApp message.'],
+    [6.6, 'Her message leaves her phone, passes through WhatsApp\'s servers, and arrives on Bob\'s phone.'],
+    [12.6, 'But on the way it crossed networks and machines Alice doesn\'t control. <b style="color:#fca5a5">What if someone intercepts it?</b>'],
+    [16.5, 'Without end-to-end encryption, anyone on the path, <i>including whoever runs the infrastructure</i>, could read it.'],
+    [20.2, '<b style="color:#86efac">End-to-end encryption</b> changes the rules: the message is encrypted on Alice\'s phone, before it leaves.'],
+    [25, 'Everything in between, including networks, Wi-Fi and WhatsApp\'s own servers, only ever sees <b style="color:#86efac">ciphertext</b>.'],
+    [30, 'Only the two ends hold keys that can decrypt it. The rest of this film shows exactly how that works.']
+  ],
+  steps: [
+    [0, 'Sender, relay, receiver', '<p>A WhatsApp message never travels directly from phone to phone. Alice\'s device sends it to WhatsApp\'s servers, which <b>route</b> it to Bob\'s device (or queue it while Bob is offline).</p><p>The server is a necessary middleman, which is why the design must ensure that the middleman cannot read what it relays.</p>'],
+    [12.6, 'Interception', '<p>Data in transit passes through Wi-Fi routers, ISPs, undersea cables and data-centres. Any of these points can be observed or compromised.</p><p>Ordinary <b>transport encryption</b> (like HTTPS/TLS, or the Noise protocol WhatsApp uses between client and server) protects each <i>hop</i>, but the server at the end of the hop decrypts it. A server that can decrypt can be breached, compelled or misused.</p>'],
+    [20.2, 'What "end-to-end" means', '<p><b>End-to-end encryption (E2EE)</b>: the message is encrypted on the sender\'s device with keys that only the recipient\'s device(s) can reproduce. Every intermediary, the service operator included, handles only ciphertext.</p><p>The hard part is how Alice and Bob agree on such keys while talking <i>through</i> the very server they don\'t want to trust. Scenes 2–6 answer that.</p>']
+  ],
+  tech: `<h3>The three parties</h3>
+<ul><li><b style="color:var(--alice)">Alice's device</b> encrypts.</li><li><b style="color:var(--srv)">WhatsApp servers</b> authenticate devices, route envelopes and temporarily store undelivered ones.</li><li><b style="color:var(--bob)">Bob's device</b> decrypts.</li></ul>
+<h3>Two layers of encryption</h3>
+<p><span class="b doc">Documented</span> WhatsApp's whitepaper describes a <b>transport layer</b> between client and server (Noise Pipes, using Curve25519, AES-GCM and SHA-256) <i>and</i> the <b>end-to-end layer</b> (the Signal Protocol). The server terminates the transport layer, but it cannot remove the end-to-end layer.</p>
+<div class="f">wire = Transport( E2E_ciphertext )
+server sees:  E2E_ciphertext   (never the plaintext)</div>
+<h3>What E2EE does <i>not</i> claim</h3>
+<p>It protects message <b>content</b>. It does not by itself hide all <b>metadata</b> (who talks to whom, when), and it can't protect a message on a compromised phone. Scene 8 and the finale cover this.</p>`,
+  math: `<h3>Formal goal</h3>
+<p>Let <code>m</code> be the message. E2EE produces <code>c = Enc(K, m)</code> where key <code>K</code> is computable <i>only</i> by Alice's and Bob's devices.</p>
+<div class="f">Server knows:  c, routing metadata, public keys
+Server lacks:  K   ⇒   m stays confidential</div>
+<p>The rest of the journey is about building <code>K</code>: agreeing on it over an untrusted channel (Diffie-Hellman), then evolving it for every message (Double Ratchet).</p>
+<div class="note">Scene 1 is a conceptual overview. The packet contents shown here are illustrative.</div>`,
+  build(g) {
+    const o = {};
+    o.wA = Pth(g, 'M346 480 H690', C.dim, { sw: 3, dash: '6 10' }); o.wB = Pth(g, 'M910 480 H1254', C.dim, { sw: 3, dash: '6 10' });
+    o.A = phone(g, 230, 480, C.alice, 'Alice'); o.B = phone(g, 1370, 480, C.bob, 'Bob'); o.S = server(g, 800, 470);
+    o.input = G(o.A.screen); R(o.input, -92, 120, 184, 62, { rx: 14, fill: '#0f1a2e', stroke: '#24324d' });
+    o.inTxt = T(o.input, -82, 145, '', { size: 14, anchor: 'start', lh: 1.35 });
+    o.caret = R(o.input, 0, 132, 2, 18, { rx: 1, fill: C.pub });
+    o.bA = bubble(o.A.screen, 4, -100, MSG2, '#1d4ed8'); o.bB = bubble(o.B.screen, -4, -100, MSG2, '#4c1d95');
+    o.shA = shield(g, 230, 480, 296, 540, C.alice); o.shB = shield(g, 1370, 480, 296, 540, C.bob);
+    o.pk1 = packet(g, 0, 0, MSG2, '#cbd5e1', { size: 15, mono: false });
+    o.pk2 = packet(g, 0, 0, MSG2, '#cbd5e1', { size: 15, mono: false });
+    o.pk3 = packet(g, 0, 0, ['9f 3a c1 7e 02 b4 5d e8', '41 0c 99 fa 6b 23 d7 …'], C.enc, { size: 15, glow: true });
+    o.att = attacker(g, 520, 720, 1.05);
+    o.beam = Ln(g, 520, 670, 520, 480, C.thr, { sw: 3, dash: '5 6' });
+    o.copy = T(g, 520, 820, '"Hey Bob, let\'s meet tomorrow at 10 AM."', { size: 18, fill: '#fca5a5', weight: 600 });
+    o.copy2 = T(g, 520, 820, '▓▒░ ciphertext: unreadable ░▒▓', { size: 18, fill: '#fca5a5', mono: true });
+    o.eye = eyeIcon(g, 800, 255, C.thr); o.eyeT = T(g, 800, 225, 'Operator can read it too', { size: 17, fill: '#fca5a5', weight: 600 });
+    o.warn = banner(g, 800, 130, 640, '⚠  What if someone intercepts the message?', C.thr, '#2a0a10', { tc: '#fecaca' });
+    o.e2e = banner(g, 800, 130, 560, 'END-TO-END ENCRYPTION', C.enc, '#04200f', { tc: '#bbf7d0', ls: 4 });
+    o.lkA = padlock(g, 336, 236, C.enc, .8); o.lkB = padlock(g, 1264, 236, C.enc, .8);
+    o.srvNote = T(g, 800, 680, 'Relays ciphertext · cannot read it', { size: 18, fill: C.srv, weight: 600 });
+    o.endA = T(g, 230, 805, '✓ Can decrypt', { size: 18, fill: C.enc, weight: 700 }); o.endB = T(g, 1370, 805, '✓ Can decrypt', { size: 18, fill: C.enc, weight: 700 });
+    o.final = T(g, 800, 870, 'Only the endpoints hold the keys that can decrypt.', { size: 24, weight: 650 });
+    return o;
+  },
+  update(o, t) {
+    op(o.A, P(t, 0, .8)); op(o.B, P(t, .3, .8)); op(o.S, P(t, .6, .8)); op(o.wA, P(t, 1, 1)); op(o.wB, P(t, 1, 1));
+    flow(o.wA, t); flow(o.wB, t); blink(o.S.leds, t);
+    // Typing (1.5s → 6.5s)
+    const n = Math.floor(L(t, 1.5, 5) * MSG.length); setText(o.inTxt, wrap2(MSG.slice(0, n)) || ' ');
+    op(o.input, t < 6.6 ? P(t, 1, .4) : 0); op(o.caret, (t < 6.6 && Math.sin(t * 9) > 0) ? 1 : 0);
+    const last = wrap2(MSG.slice(0, n)).split('\n').pop(); pos(o.caret, Math.min(last.length * 7.6, 170), n > 19 ? 18 : 0);
+    op(o.bA, P(t, 6.6, .4)); pos(o.bA, 4, -100 + 24 * (1 - P(t, 6.6, .4)));
+    const route = [[346, 480], [800, 480], [1254, 480]];
+    // Trip 1: plaintext
+    pos(o.pk1, ...along(route, P(t, 7, 5))); op(o.pk1, win(t, 7, 12.2, .3));
+    op(o.bB, P(t, 12, .4)); pos(o.bB, -4, -100 + 24 * (1 - P(t, 12, .4)));
+    // Trip 2: plaintext, intercepted
+    op(o.warn, win(t, 12.6, 20.4)); op(o.att, P(t, 13, .6) * (t < 33 ? 1 : 1 - P(t, 33, 1)));
+    const p2 = along(route, L(t, 13.5, 5)); pos(o.pk2, ...p2); op(o.pk2, win(t, 13.5, 18.6, .3));
+    const p3 = along(route, L(t, 24, 5)); pos(o.pk3, ...p3); op(o.pk3, win(t, 24, 29.2, .3));
+    const beamOn = Math.max(win(t, 14.2, 16.2, .2), win(t, 24.4, 26.3, .2));
+    op(o.beam, beamOn); const bp = t < 20 ? p2 : p3; line2(o.beam, 520, 668, bp[0], bp[1] + 30); flow(o.beam, t, 60);
+    op(o.copy, win(t, 15, 20.5)); op(o.copy2, win(t, 25.2, 31));
+    op(o.eye, win(t, 16.5, 20.5)); op(o.eyeT, win(t, 16.5, 20.5));
+    // E2EE
+    op(o.e2e, P(t, 20.4, .6)); op(o.shA, P(t, 21.5, 1)); op(o.shB, P(t, 21.8, 1)); flow(o.shA, t, 20); flow(o.shB, t, 20);
+    op(o.lkA, P(t, 22.5, .5)); op(o.lkB, P(t, 22.8, .5)); lockOpen(o.lkA, 1 - P(t, 23.2, .4)); lockOpen(o.lkB, 1 - P(t, 23.5, .4));
+    op(o.srvNote, P(t, 26.5, .6));
+    op(o.endA, P(t, 30, .6)); op(o.endB, P(t, 30.3, .6)); op(o.final, P(t, 31, .8));
+    pos(o.bB, -4, -100 + 24 * (1 - P(t, 12, .4)), 1 + .05 * Math.max(0, Math.sin((t - 29) * 6)) * win(t, 29, 30.6, .2));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 2: Public-key cryptography
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Key pairs', title: 'Understanding public-key cryptography', sub: 'Two mathematically linked keys: one to share, one to guard', dur: 44,
+  captions: [
+    [0, 'Before any message is sent, each phone creates its own cryptographic identity: a <b>key pair</b>.'],
+    [5, 'The <b style="color:#fde68a">private key</b> never leaves the device. The <b style="color:#a5f3fc">public key</b> can be shown to the whole world.'],
+    [9, 'They are mathematically linked. Computing public from private is easy, but recovering private from public is practically impossible.'],
+    [14.5, 'An analogy (<i>only</i> an analogy): Bob hands out open padlocks that anyone can snap shut…'],
+    [19, '…Alice locks her message in a box with Bob\'s padlock. Now not even Alice can open it again.'],
+    [22.5, 'The interceptor can carry the box, but without Bob\'s private key it stays shut.'],
+    [27, 'Only Bob\'s private key opens it.'],
+    [30.5, 'Reality check: WhatsApp doesn\'t lock messages with public keys directly. Public keys are used to <b>agree on a shared secret</b>, and fast symmetric encryption then protects each message.']
+  ],
+  steps: [
+    [0, 'What is a key pair?', '<p>A <b>key pair</b> is two numbers generated together: a <span class="kv">private key</span> (a large random secret) and a <span class="kp">public key</span> derived from it by a one-way mathematical function.</p><p>WhatsApp uses <b>Curve25519</b> key pairs: the private key is 32 random bytes, and the public key is 32 bytes computed from it.</p>'],
+    [9, 'Why one-way?', '<p>Deriving the public key is a fast calculation (microseconds). Reversing it, i.e. finding the private key from the public key, is the <b>elliptic-curve discrete logarithm problem</b>. For Curve25519 the best known attacks need roughly 2<sup>126</sup> operations, far beyond all computers on Earth for billions of years.</p><p>That asymmetry is what lets a public key be published safely.</p>'],
+    [14.5, 'The padlock analogy (and its limits)', '<p>The padlock captures one intuition: <i>anyone can lock, only the owner can unlock</i>.</p><div class="note">It is <b>not</b> how WhatsApp encrypts messages. That would be "public-key encryption" (RSA-style). The Signal Protocol instead uses public keys for <b>Diffie-Hellman key agreement</b>: both sides combine their private key with the other\'s public key to compute the same secret (Scene 6). Messages are then encrypted with fast <b>symmetric</b> AES-256 keys derived from that secret (Scene 7).</div>'],
+    [30.5, 'Asymmetric vs symmetric', '<p><b>Asymmetric</b> (public-key) crypto solves the <i>key distribution</i> problem: how two strangers agree on a secret over an open network.</p><p><b>Symmetric</b> crypto (one shared key, e.g. AES-256) is what actually encrypts message bytes, because it is much faster and very well studied.</p><p>Real systems combine both. This is sometimes called a hybrid design.</p>']
+  ],
+  tech: `<h3>Key pairs in WhatsApp</h3>
+<p><span class="b doc">Documented</span> All long-term and ephemeral key pairs in WhatsApp's Signal-protocol layer are <b>Curve25519</b> key pairs.</p>
+<table class="t"><tr><th></th><th>Private key</th><th>Public key</th></tr>
+<tr><td>Size</td><td>32 bytes (random)</td><td>32 bytes</td></tr>
+<tr><td>Where</td><td>Stays on the device</td><td>Uploaded to server, shared</td></tr>
+<tr><td>Used for</td><td>Computing DH outputs; signing</td><td>Others compute DH with it; verify signatures</td></tr></table>
+<h3>Two uses of the same key type</h3>
+<ul><li><b>Key agreement</b> (X25519 Diffie-Hellman): two parties derive the same secret.</li>
+<li><b>Signatures</b> (XEdDSA in the Signal spec): the identity key signs the signed prekey, so others can check it is genuine.</li></ul>
+<div class="note">The padlock animation is an <b>analogy</b>. WhatsApp does not encrypt message bodies with anyone's public key.</div>`,
+  math: `<h3>Toy Diffie-Hellman with small numbers</h3>
+<p><span class="b edu">Educational illustration</span> Classic textbook DH uses modular exponentiation. Public parameters: prime <code>p = 23</code>, generator <code>g = 5</code>.</p>
+<div class="f">Alice: private a = 6    public A = 5⁶ mod 23 = 8
+Bob:   private b = 15   public B = 5¹⁵ mod 23 = 19
+
+Alice computes  B^a = 19⁶  mod 23 = 2
+Bob computes    A^b = 8¹⁵  mod 23 = 2   ← same secret</div>
+<p>An eavesdropper sees <code>p, g, A=8, B=19</code>. To get the secret they must find <code>a</code> from <code>5^a ≡ 8 (mod 23)</code>, which is trivial here but infeasible at real sizes.</p>
+<p>WhatsApp uses the elliptic-curve version (X25519), where "exponentiation" becomes "scalar multiplication of a curve point" (Scene 3).</p>`,
+  build(g) {
+    const o = {};
+    o.A = phone(g, 230, 500, C.alice, 'Alice', .8); o.B = phone(g, 1370, 500, C.bob, 'Bob', .8);
+    o.bA = burst(g, 230, 470, C.priv); o.bB = burst(g, 1370, 470, C.priv);
+    o.ringA = E('circle', { cx: 230, cy: 480, r: 50, fill: 'none', stroke: C.priv, 'stroke-width': 2, 'stroke-dasharray': '6 6' }, g);
+    o.ringB = E('circle', { cx: 1370, cy: 480, r: 50, fill: 'none', stroke: C.priv, 'stroke-width': 2, 'stroke-dasharray': '6 6' }, g);
+    o.prA = keyIcon(g, 230, 470, C.priv, 'private'); o.prB = keyIcon(g, 1370, 470, C.priv, 'private');
+    o.puA = keyIcon(g, 230, 470, C.pub, 'public'); o.puB = keyIcon(g, 1370, 470, C.pub, 'public');
+    o.tagPrA = T(g, 230, 770, 'PRIVATE · never leaves', { size: 15, fill: C.priv, weight: 700, ls: 1.5 });
+    o.tagPrB = T(g, 1370, 770, 'PRIVATE · never leaves', { size: 15, fill: C.priv, weight: 700, ls: 1.5 });
+    o.tagPuA = T(g, 230, 150, 'PUBLIC · share freely', { size: 15, fill: C.pub, weight: 700, ls: 1.5 });
+    o.tagPuB = T(g, 1370, 150, 'PUBLIC · share freely', { size: 15, fill: C.pub, weight: 700, ls: 1.5 });
+    // Centre math card
+    o.card = G(g, 800, 440);
+    R(o.card, -310, -150, 620, 300, { rx: 20, fill: '#081021', stroke: C.dim, sw: 2 });
+    T(o.card, 0, -105, 'ONE KEY PAIR · TWO HALVES', { size: 16, fill: C.mut, weight: 700, ls: 3 });
+    T(o.card, 0, -55, 'public = f( private )', { size: 30, mono: true, weight: 700 });
+    o.fwd = G(o.card); T(o.fwd, -250, 15, 'private', { size: 20, fill: C.priv, mono: true, anchor: 'start', weight: 700 });
+    Ln(o.fwd, -150, 9, 40, 9, C.enc, { sw: 3, arrow: 'enc' }); T(o.fwd, 60, 15, 'public', { size: 20, fill: C.pub, mono: true, anchor: 'start', weight: 700 });
+    T(o.fwd, 250, 15, 'easy', { size: 18, fill: C.enc, anchor: 'end', weight: 700 });
+    o.rev = G(o.card); T(o.rev, -250, 85, 'public', { size: 20, fill: C.pub, mono: true, anchor: 'start', weight: 700 });
+    Ln(o.rev, -150, 79, 40, 79, C.thr, { sw: 3, arrow: 'thr', dash: '8 6' }); T(o.rev, 60, 85, 'private', { size: 20, fill: C.priv, mono: true, anchor: 'start', weight: 700 });
+    T(o.rev, 250, 85, 'infeasible', { size: 18, fill: C.thr, anchor: 'end', weight: 700 }); o.revX = cross(o.rev, -55, 79, C.thr, .9);
+    // Analogy
+    o.analogy = banner(g, 800, 130, 640, 'ANALOGY · not the literal WhatsApp mechanism', C.priv, '#1f1604', { size: 19, tc: '#fde68a', dash: '8 6' });
+    o.chest = G(g, 430, 610);
+    o.letter = G(o.chest); R(o.letter, -26, -22, 52, 36, { rx: 4, fill: '#e2e8f0' }); Ln(o.letter, -16, -10, 16, -10, '#64748b'); Ln(o.letter, -16, 0, 10, 0, '#64748b');
+    R(o.chest, -58, -34, 116, 70, { rx: 10, fill: '#2b1d0c', stroke: '#b45309', sw: 3 }); Ln(o.chest, -58, -12, 58, -12, '#b45309', { sw: 3 });
+    T(o.chest, 0, 62, 'message', { size: 15, fill: C.mut });
+    o.lock = padlock(g, 0, 0, C.pub, 1.05);
+    o.att = attacker(g, 800, 770, .95);
+    o.attNo = T(g, 800, 680, 'Can\'t open: no private key', { size: 18, fill: '#fca5a5', weight: 650 });
+    o.bobKey = keyIcon(g, 0, 0, C.priv, null);
+    // Reality card
+    o.real = G(g, 800, 470);
+    R(o.real, -560, -190, 1120, 380, { rx: 24, fill: '#07101f', stroke: C.enc, sw: 2 });
+    T(o.real, 0, -135, 'REALITY CHECK · how the Signal Protocol uses key pairs', { size: 18, fill: '#86efac', weight: 700, ls: 2 });
+    const steps = [['Public keys', 'exchanged openly', C.pub], ['Diffie-Hellman', '→ shared secret', C.enc], ['KDF', '→ message keys', C.priv], ['AES-256', 'encrypts message', C.enc]];
+    o.realSteps = steps.map((s, i) => { const b = box(o.real, -405 + i * 270, -10, 220, 100, s[2], s[0], s[1]); if (i < 3) Ln(o.real, -405 + i * 270 + 112, -10, -405 + (i + 1) * 270 - 116, -10, C.mut, { sw: 2.5, arrow: 'mut' }); return b; });
+    o.realT = T(o.real, 0, 120, 'Asymmetric math agrees on secrets.  Symmetric crypto protects the payload.', { size: 21, weight: 600 });
+    return o;
+  },
+  update(o, t) {
+    op(o.A, P(t, 0, .8)); op(o.B, P(t, .2, .8));
+    burstU(o.bA, L(t, 1.2, 1.2)); burstU(o.bB, L(t, 1.5, 1.2));
+    op(o.prA, P(t, 1.6, .5)); op(o.prB, P(t, 1.9, .5));
+    op(o.ringA, P(t, 4.5, .6)); op(o.ringB, P(t, 4.8, .6)); attr(o.ringA, 'stroke-dashoffset', (t * 10).toFixed(1)); attr(o.ringB, 'stroke-dashoffset', (t * 10).toFixed(1));
+    const ua = P(t, 2.8, 1.4), ub = P(t, 3.1, 1.4);
+    op(o.puA, P(t, 2.6, .3)); op(o.puB, P(t, 2.9, .3)); pos(o.puA, 230, lerp(470, 210, ua)); pos(o.puB, 1370, lerp(470, 210, ub));
+    op(o.tagPrA, P(t, 5, .6)); op(o.tagPrB, P(t, 5.2, .6)); op(o.tagPuA, P(t, 5.4, .6)); op(o.tagPuB, P(t, 5.6, .6));
+    op(o.card, win(t, 8.5, 14.6, .7)); op(o.fwd, P(t, 10, .5)); op(o.rev, P(t, 11.5, .5)); op(o.revX, P(t, 12.4, .3));
+    // --- Analogy (14.5 → 30.5) ---
+    const an = win(t, 14.5, 30.8, .6); op(o.analogy, an);
+    // Bob's open padlock travels from Bob's public key to Alice's box
+    let lx, ly; const lp = P(t, 15.2, 3.4);
+    if (t < 19.6) { [lx, ly] = arcPt(1370, 210, 430, 548, 160, lp); }
+    else { const cp = P(t, 22.4, 4.4); lx = lerp(430, 1160, cp); ly = 548 - Math.sin(cp * Math.PI) * 50; }
+    pos(o.lock, lx, ly, 1.05); op(o.lock, Math.min(P(t, 15, .4), 1 - P(t, 30.2, .5)));
+    lockOpen(o.lock, t < 21.2 ? 1 : (t < 28.6 ? 1 - P(t, 21.2, .3) : P(t, 28.6, .4)));
+    const cx = t < 22.4 ? 430 : lerp(430, 1160, P(t, 22.4, 4.4)), cy = 610 - (t < 22.4 ? 0 : Math.sin(P(t, 22.4, 4.4) * Math.PI) * 50);
+    pos(o.chest, cx, cy); op(o.chest, Math.min(P(t, 18.6, .6), 1 - P(t, 30.2, .5)));
+    pos(o.letter, 0, -lerp(0, 70, P(t, 29.1, .6))); op(o.letter, t > 29 ? 1 : 0);
+    op(o.att, win(t, 22.5, 30.4)); op(o.attNo, win(t, 24.3, 27.6));
+    const kp = P(t, 27, 1.4); const [kx, ky] = arcPt(1370, 470, 1160, 585, 90, kp);
+    pos(o.bobKey, kx, ky); op(o.bobKey, win(t, 27, 30.4, .3));
+    // --- Reality card ---
+    const rv = P(t, 30.6, .8); op(o.real, rv);
+    o.realSteps.forEach((b, i) => { op(b, P(t, 31.4 + i * 1.2, .5)); hl(b, win(t, 31.4 + i * 1.2, 33 + i * 1.2, .3)); });
+    op(o.realT, P(t, 36.4, .8));
+    [o.puA, o.puB, o.tagPuA, o.tagPuB].forEach(e => op(e, Math.min(e === o.puA ? P(t, 2.6, .3) : e === o.puB ? P(t, 2.9, .3) : P(t, 5.4, .6), 1 - rv * .75)));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 3: How keys are generated (ECC)
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Key math', title: 'How cryptographic keys are generated', sub: 'Randomness in, elliptic-curve math out: a one-way street', dur: 48,
+  captions: [
+    [0, 'Every key starts as pure randomness, drawn from the operating system\'s cryptographically secure random number generator.'],
+    [4, '32 random bytes, or 256 bits, become the <b style="color:#fde68a">private key a</b>. Guessing it means guessing one number out of about 2<sup>252</sup>.'],
+    [10, 'The public key is a point on an <b>elliptic curve</b>: start at an agreed <b style="color:#a5f3fc">generator point G</b> and "add G to itself" a times.'],
+    [16, 'Each step lands somewhere that looks random. After a steps we arrive at the <b style="color:#a5f3fc">public key A = a × G</b>.'],
+    [27, 'Now reverse it: given only A and G, find a. On this toy curve with 103 points, brute force is instant…'],
+    [34, '…but Curve25519 has about 2<sup>252</sup> points. Even the best known attack would need ~2<sup>126</sup> steps, which is infeasible.'],
+    [39, 'WhatsApp\'s real keys use <b>Curve25519</b> (as X25519 for key agreement). Same idea, astronomically larger numbers.']
+  ],
+  steps: [
+    [0, 'Secure randomness', '<p>Keys must be unpredictable. Phones gather entropy (hardware noise, timing jitter, dedicated RNG circuits) and feed it into a <b>CSPRNG</b>, a cryptographically secure pseudo-random number generator, exposed by the OS (e.g. <code>/dev/urandom</code>, <code>SecRandomCopyBytes</code>).</p><div class="note">Exactly which OS API WhatsApp calls on each platform is not publicly documented; any standard CSPRNG fits this description.</div>'],
+    [4, 'Private key = random scalar', '<p>For X25519, the private key is 32 random bytes, interpreted as a number <code>a</code>. A few bits are fixed ("clamping"): the lowest 3 bits are cleared and bit 254 is set. This avoids small-subgroup issues and fixes the ladder length. In the visual, those bytes are real output from your browser\'s CSPRNG.</p>'],
+    [10, 'Generator point & scalar multiplication', '<p>An elliptic curve is the set of points (x, y) satisfying an equation like <code>y² = x³ + ax + b</code> over a finite field (all arithmetic mod a prime). Points can be "added" with a geometric rule, and the results form a group.</p><p>Everyone agrees on one starting point <b>G</b> (the <i>generator</i>). The public key is <code>A = a·G = G + G + … + G</code> (a times), computed efficiently with double-and-add or a Montgomery ladder in ~255 steps, not a steps.</p>'],
+    [27, 'Why reversing is infeasible', '<p>Finding <code>a</code> from <code>A = a·G</code> is the <b>Elliptic Curve Discrete Logarithm Problem (ECDLP)</b>. No efficient classical algorithm is known. The best generic attack (Pollard\'s rho) takes about √n steps; for Curve25519\'s n ≈ 2<sup>252</sup>, that is ≈ 2<sup>126</sup>.</p><div class="note">A large enough quantum computer running Shor\'s algorithm would break ECDLP. That is why Signal has added post-quantum components (see Scene 6).</div>']
+  ],
+  tech: `<h3>Pipeline</h3>
+<div class="f">entropy → CSPRNG → 32 random bytes
+clamp(bytes)  → private scalar a
+A = X25519(a, 9)  → 32-byte public key (u-coordinate)</div>
+<h3>Curve25519</h3>
+<p><span class="b doc">Documented</span> WhatsApp's whitepaper specifies Curve25519 key pairs for identity keys, prekeys and ephemeral/ratchet keys.</p>
+<ul><li>Montgomery form: <code>y² = x³ + 486662x² + x</code></li><li>Field: integers mod <code>p = 2²⁵⁵ − 19</code></li><li>Base point: <code>u = 9</code></li><li>Prime subgroup order ≈ <code>2²⁵² + 2.77×10³⁷</code></li></ul>
+<p>Designed by Daniel J. Bernstein (2006) for speed, and to make constant-time implementations natural (resisting timing side-channels).</p>
+<div class="note">The animated curve uses a <b>toy curve</b> (<code>y² = x³ + 3x + 2 mod 97</code>) so you can see the points. It is an educational illustration with no security.</div>`,
+  math: `<details open><summary>Go deeper into the mathematics</summary>
+<p><b>Point addition.</b> For P=(x₁,y₁), Q=(x₂,y₂) on <code>y² = x³ + ax + b (mod p)</code>:</p>
+<div class="f">λ = (y₂ − y₁) / (x₂ − x₁)        if P ≠ Q
+λ = (3x₁² + a) / (2y₁)           if P = Q  (doubling)
+x₃ = λ² − x₁ − x₂
+y₃ = λ(x₁ − x₃) − y₁              (all mod p; "/" = modular inverse)</div>
+<p><b>Double-and-add</b> computes a·G in O(log a) steps, e.g. 57 = 0b111001:</p>
+<div class="f">57·G = 2(2(2(2(2(G)+G)+G))) + G</div>
+<p><b>Toy curve used on screen:</b> <code>y² = x³ + 3x + 2 (mod 97)</code> has 102 affine points plus the point at infinity, i.e. 103 points, a prime, so every point generates the group. Toy secret a = 57.</p>
+<p><b>X25519</b> works on x-coordinates only (Montgomery ladder), with clamping:</p>
+<div class="f">a[0]  &= 248     (clear 3 low bits: multiple of cofactor 8)
+a[31] &= 127     (clear bit 255)
+a[31] |= 64      (set bit 254)</div>
+<p><b>Hardness:</b> Pollard's rho ≈ √(πn/4) ≈ 2¹²⁶ group operations for n ≈ 2²⁵².</p>
+</details>`,
+  build(g) {
+    const o = {};
+    // Left: randomness
+    R(g, 50, 110, 420, 740, { rx: 20, fill: '#070e1c', stroke: C.dim, sw: 1.5 });
+    o.l1 = T(g, 260, 150, '1 · RANDOMNESS', { size: 16, fill: C.mut, weight: 700, ls: 3 });
+    o.rng = box(g, 260, 215, 300, 70, C.srv, 'OS secure RNG', 'CSPRNG · entropy pool', { mono: false });
+    o.rain = []; for (let i = 0; i < 14; i++) o.rain.push(T(g, 90 + i * 24, 280, '', { size: 15, fill: '#64748b', mono: true, anchor: 'middle', lh: 1.15 }));
+    o.cells = []; o.grid = G(g, 0, 0);
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 8; c++) {
+      const cg = G(o.grid, 92 + c * 48, 480 + r * 40); R(cg, -21, -16, 42, 32, { rx: 6, fill: '#1c1607', stroke: '#5c4410', sw: 1 });
+      o.cells.push({ g: cg, t: T(cg, 0, 6, toHex([LAB.rand[r * 8 + c]]), { size: 14, fill: C.priv, mono: true, weight: 600 }) });
+    }
+    o.gridT = T(g, 260, 455, '32 bytes = 256 bits', { size: 15, fill: C.mut, mono: true });
+    o.privKey = keyIcon(g, 200, 680, C.priv, null, { s: 1.2 }); o.privT = T(g, 290, 688, 'a', { size: 34, fill: C.priv, mono: true, weight: 700 });
+    o.privS = T(g, 260, 745, 'private scalar (clamped)', { size: 16, fill: C.priv, weight: 600 });
+    o.privS2 = T(g, 260, 775, 'never leaves the device', { size: 14, fill: C.mut });
+    // Centre: toy curve
+    const X0 = 535, Y0 = 690, SZ = 530, sc = SZ / 97, px = x => X0 + x * sc, py = y => Y0 - y * sc;
+    o.px = px; o.py = py;
+    o.l2 = T(g, 800, 130, '2 · PUBLIC KEY  A = a × G', { size: 16, fill: C.mut, weight: 700, ls: 3 });
+    o.plot = G(g);
+    R(o.plot, X0 - 8, Y0 - SZ - 8, SZ + 16, SZ + 16, { rx: 8, fill: '#050b17', stroke: '#1b2740', sw: 1.5 });
+    for (let i = 1; i < 4; i++) { Ln(o.plot, X0, Y0 - i * SZ / 4, X0 + SZ, Y0 - i * SZ / 4, '#101a2e', { sw: 1 }); Ln(o.plot, X0 + i * SZ / 4, Y0, X0 + i * SZ / 4, Y0 - SZ, '#101a2e', { sw: 1 }); }
+    TOY.pts.forEach(q => E('circle', { cx: px(q[0]), cy: py(q[1]), r: 3.2, fill: '#3b4d6e' }, o.plot));
+    T(o.plot, X0 + SZ / 2, Y0 + 34, 'y² = x³ + 3x + 2  (mod 97) · toy curve, 103 points', { size: 14, fill: C.mut, mono: true });
+    o.segs = []; for (let i = 0; i < 7; i++) o.segs.push(Ln(g, 0, 0, 0, 0, C.pub, { sw: 2 }));
+    o.gRing = E('circle', { cx: px(TOY.G[0]), cy: py(TOY.G[1]), r: 12, fill: 'none', stroke: C.pub, 'stroke-width': 3 }, g);
+    o.gLab = T(g, px(TOY.G[0]) + 18, py(TOY.G[1]) - 14, 'G', { size: 22, fill: C.pub, weight: 800, anchor: 'start' });
+    o.cur = E('circle', { r: 8, fill: C.pub, filter: 'url(#glowS)' }, g);
+    o.brute = E('circle', { r: 10, fill: 'none', stroke: C.thr, 'stroke-width': 3 }, g);
+    o.final = E('circle', { r: 14, fill: 'none', stroke: C.pub, 'stroke-width': 3.5, filter: 'url(#glow)' }, g);
+    o.finalLab = T(g, 0, 0, 'A', { size: 24, fill: C.pub, weight: 800, anchor: 'start' });
+    o.counter = T(g, 800, 770, '', { size: 21, mono: true, weight: 600 });
+    o.counter2 = T(g, 800, 805, '', { size: 16, fill: C.mut, mono: true });
+    // Right: one-way cards
+    o.l3 = T(g, 1335, 130, '3 · A ONE-WAY STREET', { size: 16, fill: C.mut, weight: 700, ls: 3 });
+    o.fwd = G(g, 1335, 260); R(o.fwd, -205, -95, 410, 190, { rx: 16, fill: '#06170e', stroke: C.enc, sw: 2 });
+    T(o.fwd, 0, -55, 'FORWARD  ·  a, G  →  A', { size: 18, fill: '#86efac', weight: 700, ls: 1 });
+    T(o.fwd, 0, -10, 'double-and-add', { size: 17, mono: true });
+    T(o.fwd, 0, 22, '~255 doublings + additions', { size: 15, fill: C.mut });
+    T(o.fwd, 0, 60, 'microseconds ✓', { size: 22, fill: C.enc, weight: 750 });
+    o.rev = G(g, 1335, 480); R(o.rev, -205, -95, 410, 190, { rx: 16, fill: '#1a070b', stroke: C.thr, sw: 2 });
+    T(o.rev, 0, -55, 'REVERSE  ·  A, G  →  a ?', { size: 18, fill: '#fca5a5', weight: 700, ls: 1 });
+    T(o.rev, 0, -10, 'discrete log (ECDLP)', { size: 17, mono: true });
+    T(o.rev, 0, 22, 'best known: ≈ 2¹²⁶ steps', { size: 15, fill: C.mut });
+    T(o.rev, 0, 60, 'infeasible ✗', { size: 22, fill: C.thr, weight: 750 });
+    o.scale = G(g, 1335, 700); R(o.scale, -205, -80, 410, 160, { rx: 16, fill: '#07101f', stroke: C.dim, sw: 2 });
+    T(o.scale, 0, -42, 'Toy curve:  103 points', { size: 17, fill: C.mut, mono: true });
+    T(o.scale, 0, -6, 'Curve25519: ≈ 2²⁵² points', { size: 17, fill: C.txt, mono: true, weight: 700 });
+    T(o.scale, 0, 32, '≈ 7 × 10⁷⁵, more than the', { size: 15, fill: C.mut });
+    T(o.scale, 0, 54, 'atoms in our galaxy', { size: 15, fill: C.mut });
+    o.real = G(g, 800, 868); R(o.real, -640, -26, 1280, 46, { rx: 23, fill: '#081323', stroke: C.pub, sw: 1.5 });
+    T(o.real, 0, 3, 'REAL:  Curve25519   y² = x³ + 486662x² + x  (mod 2²⁵⁵ − 19)   ·   base point u = 9   ·   A = X25519(a, 9)', { size: 16, fill: '#a5f3fc', mono: true, weight: 600 });
+    return o;
+  },
+  update(o, t) {
+    const { px, py } = o;
+    op(o.l1, P(t, .2, .6)); op(o.rng, P(t, .4, .6)); hl(o.rng, win(t, .8, 4.5, .4));
+    // falling random bits (deterministic per time slot)
+    const slot = Math.floor(t * 12);
+    o.rain.forEach((el, i) => { let s = ''; for (let j = 0; j < 7; j++) s += (hash(i * 977 + (slot + j) * 31) & 1) + '\n'; setText(el, s.trim()); op(el, win(t, .8, 9.5, .6) * (.4 + .6 * ((hash(i + slot) % 10) / 10))); });
+    op(o.gridT, P(t, 3.6, .5));
+    o.cells.forEach((c, i) => { const p = P(t, 4 + i * .15, .3); op(c, p); pos(c, 92 + (i % 8) * 48, 480 + Math.floor(i / 8) * 40 - 30 * (1 - p)); });
+    op(o.privKey, P(t, 9, .6)); op(o.privT, P(t, 9.2, .6)); op(o.privS, P(t, 9.4, .6)); op(o.privS2, P(t, 9.8, .6));
+    // centre
+    op(o.l2, P(t, 9.5, .6)); op(o.plot, P(t, 10, .8));
+    op(o.gRing, P(t, 11, .5)); op(o.gLab, P(t, 11, .5));
+    const hop = L(t, 12, 13.5), k = Math.max(1, Math.min(TOY.secret, 1 + Math.floor(hop * (TOY.secret - 1) + 1e-9)));
+    const inHop = t >= 12 && t < 27;
+    o.segs.forEach((s, i) => { const kk = k - i; if (!inHop || kk < 2) { op(s, 0); return; } const a = TOY.mult[kk - 1], b = TOY.mult[kk]; line2(s, px(a[0]), py(a[1]), px(b[0]), py(b[1])); op(s, (1 - i / o.segs.length) * .9); });
+    const Pk = TOY.mult[k]; attr(o.cur, 'cx', px(Pk[0]).toFixed(1)); attr(o.cur, 'cy', py(Pk[1]).toFixed(1)); op(o.cur, inHop ? 1 : 0);
+    const A = TOY.mult[TOY.secret];
+    attr(o.final, 'cx', px(A[0])); attr(o.final, 'cy', py(A[1])); op(o.final, P(t, 25.5, .5));
+    attr(o.finalLab, 'x', px(A[0]) + 20); attr(o.finalLab, 'y', py(A[1]) + 8); op(o.finalLab, P(t, 25.5, .5));
+    // Brute-force attacker scan
+    const kb = Math.max(1, Math.min(TOY.secret, 1 + Math.floor(Math.pow(L(t, 28, 5.5), 1.4) * (TOY.secret - 1))));
+    const Bk = TOY.mult[kb]; attr(o.brute, 'cx', px(Bk[0]).toFixed(1)); attr(o.brute, 'cy', py(Bk[1]).toFixed(1)); op(o.brute, win(t, 28, 34.4, .2));
+    if (t < 12) { setText(o.counter, ''); setText(o.counter2, ''); }
+    else if (t < 27) { setText(o.counter, `${k}·G = (${Pk[0]}, ${Pk[1]})`); setText(o.counter2, k === TOY.secret ? `a = ${TOY.secret} (toy secret)  →  A = (${A[0]}, ${A[1]})` : 'stepping: G, 2G, 3G, …'); }
+    else if (t < 34) { setText(o.counter, `attacker tries k = ${kb} …`); setText(o.counter2, kb === TOY.secret ? 'found!  (only 103 possibilities)' : 'is k·G = A ?'); }
+    else { setText(o.counter, `A = ${TOY.secret}·G = (${A[0]}, ${A[1]})`); setText(o.counter2, 'trivial to brute-force at toy size'); }
+    op(o.counter, P(t, 12, .4)); op(o.counter2, P(t, 12, .4));
+    attr(o.counter, 'fill', t >= 27 && t < 34 ? '#fca5a5' : C.txt);
+    // right cards
+    op(o.l3, P(t, 17, .6)); op(o.fwd, P(t, 17.5, .6)); op(o.rev, P(t, 21, .6)); op(o.scale, P(t, 34, .7));
+    op(o.real, P(t, 39, .8));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 4: Where private keys live
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Key storage', title: 'Where are private keys stored?', sub: 'Inside Alice\'s phone: long-term, temporary, and never uploaded', dur: 44,
+  captions: [
+    [0, 'Let\'s look inside Alice\'s phone. WhatsApp keeps its cryptographic state inside the app\'s private, encrypted storage.'],
+    [4, 'Her <b style="color:#fde68a">identity key pair</b> is long-term: it represents this device for as long as the installation lives.'],
+    [6.6, 'Her <b style="color:#fde68a">signed prekey</b> is medium-term and rotated periodically. <b style="color:#fde68a">One-time prekeys</b> are used once, then deleted.'],
+    [11.5, 'And for every conversation, <b>session state</b>: root keys, chain keys and ratchet keys that change constantly.'],
+    [16, 'The operating system adds protection: <b>Android Keystore</b> and <b>Apple\'s Keychain / Secure Enclave</b> can guard keys in hardware.'],
+    [20.5, 'Careful: that doesn\'t mean every Signal-protocol key sits inside a hardware chip. Many are app-managed, protected by encrypted storage.'],
+    [24.5, 'What matters most: <b style="color:#fde68a">private keys are never uploaded</b> to WhatsApp\'s servers in the normal E2EE model.'],
+    [30, 'Only the <b style="color:#a5f3fc">public halves</b> leave the phone, so others can find them and start sessions.'],
+    [34.5, 'Here is what is publicly documented, and what is not.']
+  ],
+  steps: [
+    [4, 'Long-term identity key', '<p>The <b>Identity Key Pair</b> (Curve25519) is generated when WhatsApp is installed/registered on a device. Its public half acts as the device\'s cryptographic identity, and the "security code" you can verify with a contact is derived from identity keys.</p><p>With multi-device, <b>each linked device has its own identity key</b>. A reinstall generates a new one, which is why contacts may see a "security code changed" notice.</p>'],
+    [6.6, 'Prekeys', '<p><b>Signed prekey</b>: medium-term, signed by the identity key, rotated periodically.</p><p><b>One-time prekeys</b>: a batch generated in advance. Each public half is handed out to at most one session initiator, and the private half is deleted after use. That gives the very first message extra forward secrecy.</p>'],
+    [11.5, 'Session state', '<p>For each contact <i>device</i>, the app stores a session record: the current <b>root key</b>, sending and receiving <b>chain keys</b>, the current <b>DH ratchet key pair</b>, counters, and briefly any <b>skipped message keys</b> (for out-of-order delivery). These change with every message.</p>'],
+    [16, 'Hardware vs app-managed', '<p><b>Hardware-backed stores</b> (Android Keystore with TEE/StrongBox, Apple Secure Enclave) keep certain keys in isolated hardware, where they can be <i>used</i> but not exported.</p><p>They support limited algorithms. Apple\'s Secure Enclave, for example, works with NIST P-256 keys, not Curve25519. A common pattern is therefore to keep a hardware-protected <b>wrapping key</b> that encrypts the app\'s database, where the protocol keys live.</p><div class="note">WhatsApp has not publicly documented exactly which keys sit where on each platform. Treat the diagram as a typical architecture, not a disclosed implementation.</div>'],
+    [24.5, 'Never uploaded', '<p>The end-to-end model depends on private keys staying on the device. The server receives public keys only. That is enough to route messages and let others start sessions, but never enough to decrypt.</p><p>(Optional <b>end-to-end encrypted backups</b> are a separate, documented feature: the backup is encrypted with a key protected by a user password, via an HSM-based vault, or by a 64-digit key the user keeps.)</p>']
+  ],
+  tech: `<h3>Key inventory on a device</h3>
+<table class="t"><tr><th>Key</th><th>Lifetime</th><th>Leaves device?</th></tr>
+<tr><td><span class="kv">Identity private key</span></td><td>Long-term (install)</td><td class="bad">Never</td></tr>
+<tr><td><span class="kp">Identity public key</span></td><td>Long-term</td><td class="ok">Yes, uploaded</td></tr>
+<tr><td><span class="kv">Signed prekey (private)</span></td><td>Medium-term, rotated</td><td class="bad">Never</td></tr>
+<tr><td><span class="kv">One-time prekeys (private)</span></td><td>Single use</td><td class="bad">Never</td></tr>
+<tr><td><span class="kv">Root / chain / message keys</span></td><td>Ephemeral, evolving</td><td class="bad">Never</td></tr></table>
+<h3>What is documented</h3>
+<p><span class="b doc">Documented</span> Private keys are generated on the device. Servers receive the public identity key, public signed prekey (with signature) and a batch of public one-time prekeys.</p>
+<p><span class="b und">Not publicly documented</span> The exact on-device storage layout, and which keys (if any) are held in Android Keystore or iOS Keychain/Secure Enclave versus the app's encrypted database.</p>
+<div class="warn">Don't read this as "all keys are in a hardware security module", or as "all keys are in a plain local file". Both are wrong simplifications.</div>`,
+  math: `<h3>Sizes</h3>
+<div class="f">Curve25519 private key : 32 bytes
+Curve25519 public key  : 32 bytes (+1 type byte on the wire in libsignal)
+Root key / chain key   : 32 bytes each
+Message key material   : 80 bytes (AES key 32 · HMAC key 32 · IV 16)</div>
+<h3>A typical "wrapping" pattern</h3>
+<p><span class="b edu">General pattern, not a disclosed WhatsApp detail</span></p>
+<div class="f">K_hw   = hardware-protected key (non-exportable)
+DB_key = Decrypt(K_hw, wrapped_DB_key)
+state  = Decrypt(DB_key, encrypted_database)   // identity, prekeys, sessions</div>
+<p>This protects data at rest if the storage is copied off the device. It doesn't help if malware runs <i>on</i> the unlocked device with the app's privileges.</p>`,
+  build(g) {
+    const o = {};
+    o.body = R(g, 90, 108, 800, 760, { rx: 64, fill: '#060c19', stroke: C.alice, sw: 3, glow: true });
+    o.hdr = T(g, 490, 150, 'INSIDE ALICE\'S PHONE', { size: 16, fill: C.alice, weight: 750, ls: 4 });
+    o.sand = R(g, 130, 172, 720, 450, { rx: 22, fill: '#081123', stroke: '#2b3b5c', sw: 1.5, dash: '6 6' });
+    o.sandT = T(g, 150, 200, 'WhatsApp app sandbox · encrypted app storage (app-managed)', { size: 14, fill: C.mut, anchor: 'start', weight: 600 });
+    const rows = [
+      ['Identity key pair  (IK)', 'Curve25519 · created at registration', 'LONG-TERM', C.priv, 2],
+      ['Signed prekey  (SPK) · private', 'signed by IK · rotated periodically', 'MEDIUM-TERM', C.priv, 1],
+      ['One-time prekeys  (OPK) · private', 'a batch · each deleted after one use', 'SINGLE-USE', C.priv, 3],
+      ['Session state (per contact device)', 'root key · chain keys · ratchet keys', 'EPHEMERAL', C.enc, 0]
+    ];
+    o.rows = rows.map((r, i) => {
+      const y = 260 + i * 88, rg = G(g, 0, y);
+      R(rg, 150, -34, 680, 72, { rx: 14, fill: '#0a1427', stroke: '#1d2b47', sw: 1 });
+      if (r[4] === 2) { keyIcon(rg, 205, 0, C.priv, null, { s: .8 }); keyIcon(rg, 262, 0, C.pub, null, { s: .8 }); }
+      else if (r[4] === 1) keyIcon(rg, 232, 0, C.priv, null, { s: .85 });
+      else if (r[4] === 3) { [0, 1, 2].forEach(j => keyIcon(rg, 192 + j * 30, -12 + j * 12, C.priv, null, { s: .55, glow: false })); }
+      else { const cg = G(rg, 232, 0); [0, 1, 2].forEach(j => E('rect', { x: -40 + j * 27, y: -9, width: 26, height: 18, rx: 9, fill: 'none', stroke: C.enc, 'stroke-width': 3.5 }, cg)); }
+      T(rg, 305, -5, r[0], { size: 19, anchor: 'start', weight: 650 });
+      T(rg, 305, 20, r[1], { size: 13.5, anchor: 'start', fill: C.mut, mono: true });
+      const pill = G(rg, 760, 0); R(pill, -62, -14, 124, 28, { rx: 14, fill: r[3], op: .12 }); R(pill, -62, -14, 124, 28, { rx: 14, stroke: r[3], sw: 1.5 });
+      T(pill, 0, 5, r[2], { size: 12, fill: r[3], weight: 800, ls: 1.5 });
+      return { g: rg };
+    });
+    o.vault = shield(g, 490, 394, 704, 352, C.priv, { rx: 18, sw: 2 });
+    o.os = G(g); R(o.os, 130, 650, 720, 190, { rx: 22, fill: '#0b0f1c', stroke: '#334155', sw: 1.5 });
+    T(o.os, 150, 680, 'Operating-system security services', { size: 14, fill: C.mut, anchor: 'start', weight: 600 });
+    o.chipA = box(o.os, 310, 760, 330, 100, C.srv, 'Android Keystore', 'TEE / StrongBox (where available)', { size: 19 });
+    o.chipI = box(o.os, 670, 760, 330, 100, C.srv, 'Keychain · Secure Enclave', 'hardware keys (P-256), data protection', { size: 19 });
+    o.osArrow = Pth(g, 'M490 648 V630', C.srv, { sw: 2.5, arrow: 'srv' });
+    o.osNote = T(g, 1030, 610, '', { size: 14, fill: C.mut, anchor: 'start' });
+    // Right: server and leak attempt
+    o.srv = server(g, 1320, 230, .55, 'WhatsApp servers');
+    o.leak = keyIcon(g, 205, 260, C.priv, null, { s: .9 });
+    o.leakX = cross(g, 905, 260, C.thr, 1.2);
+    o.leakT = T(g, 1230, 390, 'Private keys: never uploaded', { size: 22, fill: '#fca5a5', weight: 700 });
+    o.pubK = keyIcon(g, 262, 260, C.pub, null, { s: .9 });
+    o.pubT = T(g, 1230, 430, 'Public keys: uploaded for discovery', { size: 22, fill: '#a5f3fc', weight: 700 });
+    o.card = G(g, 1255, 650); R(o.card, -305, -175, 610, 350, { rx: 18, fill: '#07101f', stroke: C.dim, sw: 2 });
+    T(o.card, -275, -135, 'DOCUMENTED vs. NOT', { size: 15, fill: C.mut, weight: 750, ls: 3, anchor: 'start' });
+    const lines = [['✓', C.enc, 'Private keys are generated on the device'], ['✓', C.enc, 'Servers receive only public key material'], ['✓', C.enc, 'Optional E2EE backups (password/HSM vault'], ['', C.enc, '   or a 64-digit key)'], ['?', C.priv, 'Which keys live in Keystore/Keychain vs.'], ['', C.priv, '   the app\'s encrypted DB: not public']];
+    o.cardLines = lines.map((l, i) => { const lg = G(o.card, 0, -88 + i * 42); if (l[0]) T(lg, -270, 0, l[0], { size: 20, fill: l[1], weight: 800, anchor: 'start' }); T(lg, -240, 0, l[2].trim() === l[2] ? l[2] : l[2].trim(), { size: 16.5, anchor: 'start', fill: l[0] === '?' || (l[0] === '' && l[1] === C.priv) ? '#fde68a' : C.txt }); return { g: lg }; });
+    return o;
+  },
+  update(o, t) {
+    op(o.body, P(t, 0, .8)); op(o.hdr, P(t, .4, .6)); op(o.sand, P(t, 1.6, .7)); op(o.sandT, P(t, 2, .6));
+    o.rows.forEach((r, i) => { const a = [4, 6.6, 9, 11.5][i], p = P(t, a, .7); op(r, p); pos(r, -30 * (1 - p), 260 + i * 88); });
+    op(o.vault, P(t, 14, 1)); flow(o.vault, t, 18);
+    op(o.os, P(t, 16, .8)); hl(o.chipA, win(t, 17, 20, .4)); hl(o.chipI, win(t, 18, 21, .4));
+    op(o.osArrow, P(t, 20.5, .5));
+    setText(o.osNote, ''); op(o.osNote, 0);
+    // Leak attempt (24.5 → 30): private key flies right, hits the phone wall, bounces back
+    let lx; const a = L(t, 25, 3);
+    if (a < .55) lx = lerp(205, 860, ease(a / .55)); else lx = lerp(860, 205, ease((a - .55) / .45));
+    pos(o.leak, lx, 260 - Math.sin(a * Math.PI) * 30, .9); op(o.leak, win(t, 25, 28.3, .2));
+    op(o.leakX, win(t, 26.5, 33.5, .3)); op(o.leakT, P(t, 26.8, .5));
+    op(o.srv, P(t, 24.5, .6)); blink(o.srv.leds, t);
+    const pp = P(t, 30, 2.6); const [qx, qy] = arcPt(262, 260, 1320, 240, 120, pp);
+    pos(o.pubK, qx, qy, .9); op(o.pubK, win(t, 30, 44, .3)); op(o.pubT, P(t, 31.5, .5));
+    op(o.card, P(t, 34.5, .7)); o.cardLines.forEach((l, i) => op(l, P(t, 35.2 + i * .7, .5)));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 5: Prekey bundle
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Prekeys', title: 'How does Alice get Bob\'s public keys?', sub: 'The prekey bundle: public halves travel, private halves stay', dur: 46,
+  captions: [
+    [0, 'Rewind to when Bob installed WhatsApp. His phone generated several key pairs.'],
+    [2, 'An <b>identity key</b>, a <b>signed prekey</b> with a <b>signature</b> proving it belongs to his identity, and a batch of <b>one-time prekeys</b>.'],
+    [8, 'The <b style="color:#a5f3fc">public halves</b> are packaged as a <b>prekey bundle</b> and uploaded. The <b style="color:#fde68a">private halves</b> never leave Bob\'s phone.'],
+    [16, 'Now Alice wants to talk to Bob, who may be offline. Her phone asks the server for Bob\'s prekey bundle.'],
+    [20, 'The server hands over Bob\'s public keys, including <i>one</i> one-time prekey, which it then removes so it is never handed out again.'],
+    [25.5, 'Alice checks the signature with Bob\'s identity key, which confirms the signed prekey really belongs to that identity.'],
+    [31, 'The server helped Alice <i>discover</i> Bob\'s keys without ever needing his private keys.'],
+    [38, 'But how does Alice know the server gave her Bob\'s real key? Users can compare security codes, and key transparency adds auditable logs.']
+  ],
+  steps: [
+    [2, 'The prekey bundle', '<p>A prekey bundle contains only <span class="kp">public</span> values:</p><ol><li><b>IK_B</b>: Bob\'s identity public key</li><li><b>SPK_B</b>: signed prekey public key</li><li><b>Sig</b>: signature over SPK_B made with Bob\'s identity private key</li><li><b>OPK_B</b>: one one-time prekey public key, <i>when available</i></li></ol><p>It lets Alice start an encrypted session even while Bob\'s phone is offline. This is the "asynchronous" part of the protocol.</p>'],
+    [16, 'Fetching the bundle', '<p>Alice\'s device requests Bob\'s bundle (per Bob device, since with multi-device every device has its own keys). The server returns public keys and deletes the one-time prekey it handed out.</p><p>If Bob\'s one-time prekeys have run out, the handshake still works without DH4, just with slightly weaker protection for that first message until Bob replies.</p>'],
+    [25.5, 'Verifying the signature', '<p>Alice verifies <code>Sig</code> on <code>SPK_B</code> using <code>IK_B</code>. If it fails, she aborts. This stops a server from slipping in a signed prekey that Bob\'s identity didn\'t sign.</p><p>It does <i>not</i> stop a malicious server from substituting the <b>whole identity</b>. That is detected by comparing security codes (QR / 60-digit number) and, increasingly, by <b>key transparency</b>: WhatsApp has announced an auditable key directory so clients can check they see the same keys as everyone else.</p>'],
+    [31, 'Public travels, private stays', '<p>Every arrow that crosses the server in this scene carries <span class="kp">public</span> material only. All <span class="kv">private</span> material stays in its owner\'s device. The server is a <b>directory</b>, not a key escrow.</p>']
+  ],
+  tech: `<h3>Registration</h3>
+<p><span class="b doc">Documented</span> At registration a WhatsApp client transmits its public Identity Key, public Signed Pre Key (with its signature), and a batch of public One-Time Pre Keys. The server stores them associated with the user's device identifier.</p>
+<h3>Session initiation fetch</h3>
+<p><span class="b doc">Documented</span> To start a session, the initiator requests the recipient's public Identity Key, public Signed Pre Key and a single public One-Time Pre Key. The server returns them and removes that one-time prekey.</p>
+<h3>Trust</h3>
+<ul><li>Signature check on SPK (automatic).</li><li>Security-code verification: QR code or 60-digit number (manual).</li><li>Key transparency / auditable key directory <span class="b doc">Announced by WhatsApp</span></li></ul>
+<div class="note">The exact rotation interval for signed prekeys and the batch size of one-time prekeys used by WhatsApp are <b>not publicly specified</b>. The animation uses 3 one-time prekeys for clarity.</div>`,
+  math: `<h3>Signed prekey signature</h3>
+<p><span class="b gen">Signal Protocol</span> Signal signs with the Curve25519 identity key using <b>XEdDSA</b>, which converts a Montgomery (X25519) key to an Edwards form so the same key works for DH and EdDSA-style signatures.</p>
+<div class="f">Sig    = XEdDSA_Sign(ik_B, Encode(SPK_B))
+valid? = XEdDSA_Verify(IK_B, Encode(SPK_B), Sig)</div>
+<h3>Bundle (public data only)</h3>
+<div class="f">bundle_B = { IK_B, SPK_B, Sig, OPK_B?  }
+          ⊂ public values
+server never learns: ik_B, spk_B, opk_B</div>`,
+  build(g) {
+    const o = {};
+    o.Ap = G(g); R(o.Ap, 40, 140, 430, 660, { rx: 24, fill: '#060d1b', stroke: C.alice, sw: 2.5, glow: true }); T(o.Ap, 255, 180, 'ALICE\'S DEVICE', { size: 17, fill: C.alice, weight: 750, ls: 3 });
+    o.Bp = G(g); R(o.Bp, 1130, 140, 430, 660, { rx: 24, fill: '#0b0718', stroke: C.bob, sw: 2.5, glow: true }); T(o.Bp, 1345, 180, 'BOB\'S DEVICE', { size: 17, fill: C.bob, weight: 750, ls: 3 });
+    o.S = server(g, 800, 360, .75);
+    o.colPriv = T(g, 1225, 225, 'PRIVATE', { size: 13, fill: C.priv, weight: 800, ls: 2 }); o.colPub = T(g, 1450, 225, 'PUBLIC', { size: 13, fill: C.pub, weight: 800, ls: 2 });
+    const rows = [['ik_B', 'IK_B', 'identity'], ['spk_B', 'SPK_B', 'signed prekey'], [null, 'Sig', 'signature'], ['opk_B ×3', 'OPK_B ×3', 'one-time']];
+    o.rows = rows.map((r, i) => {
+      const y = 290 + i * 88, rg = G(g);
+      const bu = burst(rg, 1338, y, C.priv, 10);
+      const pr = r[0] ? tok(rg, 1225, y, r[0], C.priv, { w: 140 }) : null;
+      const pu = tok(rg, 1450, y, r[1], C.pub, { w: 150 });
+      const sub = T(rg, 1338, y + 36, r[2], { size: 12.5, fill: C.mut, ls: 1 });
+      return { g: rg, bu, pr, pu, sub, y };
+    });
+    o.sigArrow = Pth(g, 'M1225 312 C1225 350 1300 380 1373 380', C.priv, { sw: 2, dash: '4 5', arrow: 'priv' });
+    o.stay = T(g, 1225, 690, 'STAYS ON DEVICE', { size: 13, fill: C.priv, weight: 800, ls: 1.5 });
+    o.bVault = shield(g, 1225, 445, 170, 380, C.priv, { rx: 18, sw: 2 });
+    // Bundle card
+    o.bundle = G(g); R(o.bundle, -115, -100, 230, 200, { rx: 16, fill: '#05141b', stroke: C.pub, sw: 2.5, dash: '8 5', glow: true });
+    T(o.bundle, 0, -66, 'PREKEY BUNDLE', { size: 14, fill: C.pub, weight: 800, ls: 2 });
+    T(o.bundle, 0, -28, 'IK_B · SPK_B', { size: 17, fill: C.pub, mono: true, weight: 650 }); T(o.bundle, 0, 4, 'Sig', { size: 17, fill: C.pub, mono: true, weight: 650 });
+    o.opkCount = T(o.bundle, 0, 38, 'OPK ×3', { size: 17, fill: C.pub, mono: true, weight: 650 }); T(o.bundle, 0, 74, 'public only', { size: 13, fill: C.mut });
+    o.stored = T(g, 800, 690, 'stored: Bob\'s bundle', { size: 15, fill: C.srv, weight: 600 });
+    // Request + reply
+    o.req = Pth(g, 'M470 300 H660', C.alice, { sw: 2.5, dash: '7 6', arrow: 'alice' }); o.reqT = T(g, 565, 280, 'GET Bob\'s keys', { size: 15, fill: '#93c5fd', mono: true, weight: 600 });
+    o.copy = G(g); R(o.copy, -115, -82, 230, 164, { rx: 16, fill: '#05141b', stroke: C.pub, sw: 2.5, glow: true });
+    T(o.copy, 0, -46, 'FOR ALICE', { size: 13, fill: C.pub, weight: 800, ls: 2 }); T(o.copy, 0, -10, 'IK_B · SPK_B', { size: 17, fill: C.pub, mono: true, weight: 650 });
+    T(o.copy, 0, 22, 'Sig · OPK_B1', { size: 17, fill: C.pub, mono: true, weight: 650 }); T(o.copy, 0, 56, 'one OPK, used once', { size: 13, fill: C.mut });
+    o.verify = G(g, 255, 640); R(o.verify, -185, -40, 370, 80, { rx: 14, fill: '#06170e', stroke: C.enc, sw: 2 });
+    T(o.verify, -20, -4, 'verify(IK_B, SPK_B, Sig)', { size: 16, mono: true, weight: 600 }); T(o.verify, -20, 22, 'signature valid', { size: 13, fill: '#86efac' });
+    o.verCheck = check(o.verify, 145, 0);
+    o.legend = G(g, 800, 120); R(o.legend, -310, -36, 620, 72, { rx: 16, fill: '#07101f', stroke: C.dim, sw: 1.5 });
+    keyIcon(o.legend, -270, -9, C.pub, null, { s: .55 }); T(o.legend, -235, -3, 'Public keys travel through the server', { size: 16, fill: '#a5f3fc', anchor: 'start', weight: 600 });
+    keyIcon(o.legend, -270, 19, C.priv, null, { s: .55 }); T(o.legend, -235, 25, 'Private keys stay on their devices', { size: 16, fill: '#fde68a', anchor: 'start', weight: 600 });
+    o.trust = G(g, 800, 848); R(o.trust, -470, -26, 940, 52, { rx: 26, fill: '#0a0f1e', stroke: C.dim, sw: 1.5 });
+    T(o.trust, 0, 6, 'Verify identity: compare security codes (QR / 60 digits) · key transparency logs', { size: 16, fill: C.mut, weight: 600 });
+    return o;
+  },
+  update(o, t) {
+    op(o.Bp, P(t, 0, .7)); op(o.Ap, P(t, .3, .7)); op(o.S, P(t, .5, .7)); blink(o.S.leds, t);
+    op(o.colPriv, P(t, 1.6, .5)); op(o.colPub, P(t, 1.6, .5));
+    o.rows.forEach((r, i) => {
+      const a = 2 + i * 1.4; op(r.g, P(t, a, .4)); burstU(r.bu, L(t, a, 1));
+      const gather = P(t, 8.2 + i * .2, 1.2);   // public token flies into bundle card
+      pos(r.pu, lerp(1450, 1345, gather), lerp(r.y, 470, gather), 1 - .3 * gather); op(r.pu, P(t, a + .2, .4) * (1 - P(t, 9.3, .4)));
+      if (r.pr) { glowTok(r.pr, win(t, 8, 15, .5)); }
+      op(r.sub, P(t, a + .3, .4) * (1 - P(t, 9, .4)));
+    });
+    op(o.sigArrow, win(t, 4.8, 8.5, .4));
+    op(o.bVault, P(t, 9.5, .8)); flow(o.bVault, t, 16); op(o.stay, P(t, 10, .6));
+    // Bundle: forms at Bob (9.2), travels to server (11.5→15), stays stored
+    const bt = P(t, 11.5, 3.5); const [bx, by] = arcPt(1345, 470, 800, 580, 140, bt);
+    pos(o.bundle, bx, by, lerp(1, .8, bt)); op(o.bundle, P(t, 9.2, .5));
+    setText(o.opkCount, t < 21.5 ? 'OPK ×3' : 'OPK ×2'); attr(o.opkCount, 'fill', (t > 21.5 && t < 24) ? C.priv : C.pub);
+    op(o.stored, P(t, 15, .5));
+    op(o.req, win(t, 16.2, 21, .4)); flow(o.req, t, 40); op(o.reqT, win(t, 16.4, 21, .4));
+    const ct = P(t, 20.4, 3.6); const [cx, cy] = arcPt(800, 580, 255, 440, 140, ct);
+    pos(o.copy, cx, cy, lerp(.8, 1, ct)); op(o.copy, P(t, 20.2, .4));
+    op(o.verify, P(t, 25.5, .6)); op(o.verCheck, P(t, 27.5, .4)); pos(o.verCheck, 145, 0, 1 + .25 * win(t, 27.5, 28.4, .2));
+    op(o.legend, P(t, 31, .7)); op(o.trust, P(t, 38, .7));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 6: The handshake (X3DH)
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Handshake', title: 'The mathematical handshake', sub: 'X3DH: two independent calculations, one identical shared secret', dur: 60,
+  captions: [
+    [0, 'Alice now holds Bob\'s public keys. She also generates a brand-new <b style="color:#fde68a">ephemeral key pair</b> just for this handshake.'],
+    [5, 'She performs four <b>Diffie-Hellman</b> calculations, each combining one of <b style="color:#fde68a">her private keys</b> with one of <b style="color:#a5f3fc">Bob\'s public keys</b>.'],
+    [15, 'A <b>key derivation function</b> blends all four results into a single <b style="color:#86efac">shared secret SK</b>.'],
+    [19, 'Alice deletes her ephemeral private key. Its job is done.'],
+    [22, 'She sends her first message with her public identity and ephemeral keys in the header. Bob doesn\'t even need to be online.'],
+    [27, 'When Bob receives it, he runs the <i>mirror image</i>: <b style="color:#fde68a">his private keys</b> with <b style="color:#a5f3fc">Alice\'s public keys</b>.'],
+    [40, 'He feeds his four results into the same KDF…'],
+    [44, '…and the two independent paths converge on the <b>exact same secret</b>, without it ever crossing the network.'],
+    [50, 'An eavesdropper sees every public key, but Diffie-Hellman needs at least one private key. Public + public gives nothing.'],
+    [54, 'Note: this is the classical <b>X3DH</b> construction. Signal has since moved to <b>PQXDH</b>; WhatsApp\'s whitepaper doesn\'t document a post-quantum handshake.']
+  ],
+  steps: [
+    [0, 'Ephemeral key EK_A', '<p>Alice generates a fresh Curve25519 key pair <code>(ek_A, EK_A)</code> for this session only. Its private half is deleted right after the handshake, so even if Alice\'s phone is compromised later, this exchange can\'t be recomputed from it.</p>'],
+    [5, 'What is DH?', '<p><b>Diffie-Hellman (DH)</b>: given your private key <code>a</code> and someone\'s public key <code>B = b·G</code>, compute <code>DH(a, B) = a·B = a·b·G</code>.</p><p>The other party computes <code>b·A = b·a·G</code>, which is the same point, because scalar multiplication commutes. An eavesdropper knows <code>a·G</code> and <code>b·G</code> but not <code>a</code> or <code>b</code>, and computing <code>a·b·G</code> from those is believed infeasible (the computational Diffie-Hellman problem).</p>'],
+    [8, 'Why four DHs?', '<ul><li><b>DH1</b> = DH(IK_A, SPK_B) and <b>DH2</b> = DH(EK_A, IK_B) provide <b>mutual authentication</b>: only the real holders of both identity keys can compute them.</li><li><b>DH3</b> = DH(EK_A, SPK_B) adds <b>forward secrecy</b> through the ephemeral key.</li><li><b>DH4</b> = DH(EK_A, OPK_B) adds protection tied to a single-use key, if one was available.</li></ul>'],
+    [15, 'The KDF', '<p>A <b>Key Derivation Function</b> turns raw DH outputs (curve points with structure) into uniformly random keys. Signal/WhatsApp use <b>HKDF</b> with SHA-256.</p><p>WhatsApp\'s whitepaper describes concatenating the four ECDH outputs into a <i>master secret</i> and running HKDF to derive a <b>root key</b> and <b>chain key</b>, which seed the Double Ratchet.</p>'],
+    [44, 'Same secret, never transmitted', '<p>The secret is <b>computed independently on both sides</b> and never travels over the network. The "live lab" values on screen are real X25519 outputs computed in your browser: Alice\'s SK and Bob\'s SK match byte for byte.</p>'],
+    [54, 'X3DH vs PQXDH: what\'s documented', '<p><b>X3DH</b> is the classical Signal handshake, matching WhatsApp\'s published whitepaper (master secret built from four ECDH values).</p><p><b>PQXDH</b> (Signal, 2023) adds a post-quantum KEM (ML-KEM/Kyber) secret to the KDF input, defending against "harvest now, decrypt later" quantum attacks. Signal later added a post-quantum ratchet (SPQR, 2025).</p><div class="note">At the time this visualizer was written, WhatsApp had not published documentation of a post-quantum key agreement for chats. Implementations evolve, so check the latest whitepaper.</div>']
+  ],
+  tech: `<h3>X3DH as published by WhatsApp</h3>
+<p><span class="b doc">Documented</span> WhatsApp's whitepaper (Signal-based) describes the initiator computing:</p>
+<div class="f">master_secret = ECDH(I_init, S_recp) ‖ ECDH(E_init, I_recp)
+              ‖ ECDH(E_init, S_recp) ‖ ECDH(E_init, O_recp)
+(RootKey, ChainKey) = HKDF(master_secret)</div>
+<p>(The last term is omitted if no one-time prekey was available.)</p>
+<h3>The initial message</h3>
+<p>Alice's first message carries her public <code>IK_A</code>, public <code>EK_A</code> and which one-time prekey she used, so Bob can reproduce the computation. Until Bob replies, Alice includes this setup info in each message.</p>
+<h3>Deleting secrets</h3>
+<p>Alice deletes <code>ek_A</code> and the DH outputs once SK is derived. Bob deletes the used one-time prekey's private half.</p>
+<h3>Post-quantum status</h3>
+<p><span class="b gen">Signal</span> PQXDH adds <code>SS = KEM-Decaps</code> to the KDF input. <span class="b und">WhatsApp: not documented</span> I found no WhatsApp publication describing PQXDH (or another post-quantum handshake) for chats.</p>`,
+  math: `<details open><summary>Go deeper into the mathematics</summary>
+<p><b>Why both sides agree</b> (curve-point notation, G = generator):</p>
+<div class="f pre">IK_A = a·G     EK_A = e·G
+IK_B = b·G     SPK_B = s·G    OPK_B = o·G
+
+Alice                          Bob
+DH1 = a·(s·G)            =     s·(a·G)   = as·G
+DH2 = e·(b·G)            =     b·(e·G)   = eb·G
+DH3 = e·(s·G)            =     s·(e·G)   = es·G
+DH4 = e·(o·G)            =     o·(e·G)   = eo·G</div>
+<p><b>Signal X3DH spec KDF</b> (X25519):</p>
+<div class="f">SK = HKDF( salt = 0x00…00 (32 B),
+           IKM  = F ‖ DH1 ‖ DH2 ‖ DH3 ‖ DH4,
+           info = protocol-specific string )
+F  = 32 bytes of 0xFF   (domain separation)</div>
+<p><b>Associated data</b> binds identities into later encryption: <code>AD = Encode(IK_A) ‖ Encode(IK_B)</code>.</p>
+<p><b>PQXDH</b> (Signal) extends the IKM:</p>
+<div class="f">IKM = F ‖ DH1 ‖ DH2 ‖ DH3 ‖ DH4 ‖ SS_kem</div>
+<p><b>Eavesdropper's problem:</b> given a·G and s·G, compute as·G. This is the Computational Diffie-Hellman problem, believed as hard as ECDLP on Curve25519.</p>
+<div class="note">The live-lab demo uses an illustrative HKDF info string. The real protocol's strings are implementation constants.</div>
+</details>`,
+  build(g) {
+    const o = {};
+    const side = (cx, col, name, privs, pubs, rows) => {
+      const s = { g: G(g) };
+      R(s.g, cx - 260, 120, 520, 740, { rx: 22, fill: '#060c19', stroke: col, sw: 2, op: .9 });
+      T(s.g, cx, 158, name, { size: 17, fill: col, weight: 800, ls: 3 });
+      s.toks = {}; const all = [...privs.map(k => [k, C.priv]), ...pubs.map(k => [k, C.pub])];
+      all.forEach(([k, c], i) => { s.toks[k] = tok(s.g, cx - 208 + i * 104, 210, k, c, { w: 96, h: 38, size: 15 }); });
+      s.rows = rows.map((r, i) => { const rg = G(s.g, 0, 0); const y = 300 + i * 70;
+        T(rg, cx - 238, y, r[0], { size: 17.5, mono: true, anchor: 'start', weight: 600 });
+        const res = T(rg, cx + 238, y, '', { size: 14, mono: true, anchor: 'end', fill: '#86efac' });
+        return { g: rg, res, keys: r[1], i }; });
+      s.kdf = box(s.g, cx, 610, 470, 64, C.enc, 'SK = KDF( DH1 ‖ DH2 ‖ DH3 ‖ DH4 )', null, { size: 17 });
+      s.orb = orb(g, cx, 720, 24, 'og-enc', C.enc);
+      s.skT = T(s.g, cx, 795, '', { size: 15, mono: true, fill: '#86efac' });
+      return s;
+    };
+    o.A = side(310, C.alice, 'ALICE COMPUTES', ['ik_A', 'ek_A'], ['IK_B', 'SPK_B', 'OPK_B'],
+      [['DH1 = DH(ik_A, SPK_B)', ['ik_A', 'SPK_B']], ['DH2 = DH(ek_A, IK_B)', ['ek_A', 'IK_B']], ['DH3 = DH(ek_A, SPK_B)', ['ek_A', 'SPK_B']], ['DH4 = DH(ek_A, OPK_B)', ['ek_A', 'OPK_B']]]);
+    o.B = side(1290, C.bob, 'BOB COMPUTES', ['ik_B', 'spk_B', 'opk_B'], ['IK_A', 'EK_A'],
+      [['DH1 = DH(spk_B, IK_A)', ['spk_B', 'IK_A']], ['DH2 = DH(ik_B, EK_A)', ['ik_B', 'EK_A']], ['DH3 = DH(spk_B, EK_A)', ['spk_B', 'EK_A']], ['DH4 = DH(opk_B, EK_A)', ['opk_B', 'EK_A']]]);
+    o.ekBurst = burst(g, 206, 210, C.priv);
+    o.ekDel = T(g, 206, 252, 'deleted after use', { size: 12.5, fill: '#fca5a5', weight: 600 });
+    o.opkDel = T(g, 1290, 252, 'opk_B deleted after use', { size: 12.5, fill: '#fca5a5', weight: 600 });
+    o.pkt = packet(g, 0, 0, ['IK_A · EK_A · OPK id', '+ first ciphertext'], C.pub, { w: 300, size: 15 });
+    o.pktNote = T(g, 800, 320, 'initial message header', { size: 15, fill: C.mut });
+    o.pktNote2 = T(g, 800, 342, '(public values only)', { size: 14, fill: C.mut });
+    o.eq = T(g, 800, 455, 'a·(b·G)  =  b·(a·G)', { size: 22, mono: true, weight: 700, fill: '#e2e8f0' });
+    o.mOrb = orb(g, 800, 560, 34, 'og-enc', C.enc);
+    o.ident = T(g, 800, 640, 'IDENTICAL SHARED SECRET', { size: 16, fill: '#86efac', weight: 800, ls: 2 });
+    o.cmpA = T(g, 800, 676, '', { size: 14, mono: true, fill: '#93c5fd' });
+    o.cmpB = T(g, 800, 700, '', { size: 14, mono: true, fill: '#d8b4fe' });
+    o.att = attacker(g, 800, 828, .62, null);
+    o.attT = T(g, 800, 745, 'DH(IK_A, SPK_B) = ?', { size: 16, mono: true, fill: '#fca5a5', weight: 600 });
+    o.attT2 = T(g, 800, 768, '✗ needs a private key', { size: 14, fill: '#fca5a5' });
+    o.pq = G(g, 800, 245); R(o.pq, -215, -82, 430, 164, { rx: 14, fill: '#1a1405', stroke: C.priv, sw: 1.5, dash: '6 5' });
+    T(o.pq, 0, -48, 'CLASSICAL X3DH SHOWN', { size: 14, fill: '#fde68a', weight: 800, ls: 2 });
+    T(o.pq, 0, -16, 'Signal now uses PQXDH (+ ML-KEM).', { size: 15, fill: C.txt });
+    T(o.pq, 0, 10, 'WhatsApp\'s whitepaper describes the', { size: 15, fill: C.txt });
+    T(o.pq, 0, 36, 'classical ECDH handshake; no PQ', { size: 15, fill: C.txt });
+    T(o.pq, 0, 60, 'handshake documented for chats.', { size: 15, fill: C.txt });
+    return o;
+  },
+  update(o, t) {
+    const runSide = (s, t0, tag) => {
+      op(s.g, P(t, t0 === 2 ? 0 : 26.5, .7));
+      Object.values(s.toks).forEach((k, i) => op(k, P(t, t0 + i * .35, .4)));
+      s.rows.forEach(r => {
+        const a = t0 + 3 + r.i * 2.5; op(r.g, P(t, a, .5));
+        setText(r.res, t > a + 1 ? '→ ' + hx('DH' + tag + (r.i + 1), 5) : '');
+        op(r.res, P(t, a + 1, .4));
+      });
+      // highlight tokens used by the row currently being computed
+      const act = s.rows.find(r => t >= t0 + 3 + r.i * 2.5 && t < t0 + 3 + r.i * 2.5 + 2.4);
+      Object.entries(s.toks).forEach(([k, tk]) => glowTok(tk, act && act.keys.includes(k) ? 1 : 0));
+      const kd = t0 + 13; op(s.kdf, P(t, kd, .6)); hl(s.kdf, win(t, kd, kd + 3, .4));
+      setText(s.skT, 'SK = ' + hx('SK' + tag, 8)); op(s.skT, P(t, kd + 2, .5));
+      return kd;
+    };
+    // Alice: tokens from 2s, DH rows 5–15, KDF 15
+    const kdA = runSide(o.A, 2, 'a'); const kdB = runSide(o.B, 27, 'b');
+    burstU(o.ekBurst, L(t, 2.2, 1));
+    // ek_A deletion
+    const del = P(t, 19.5, .8); attr(o.A.toks['ek_A'].r, 'stroke-dasharray', del > .5 ? '4 4' : 'none'); op(o.A.toks['ek_A'], Math.min(P(t, 2.35, .4), 1 - .7 * del));
+    op(o.ekDel, win(t, 19.5, 26, .4));
+    // opk_B deletion
+    const del2 = P(t, 44.5, .8); attr(o.B.toks['opk_B'].r, 'stroke-dasharray', del2 > .5 ? '4 4' : 'none'); op(o.B.toks['opk_B'], Math.min(P(t, 27.7, .4), 1 - .7 * del2));
+    op(o.opkDel, win(t, 44.5, 50, .4));
+    // Orbs: appear after KDF, then converge at centre (44 → 48)
+    const conv = P(t, 44, 3.5);
+    pos(o.A.orb, lerp(310, 800, conv), lerp(720, 560, conv), 1 - .3 * conv); op(o.A.orb, P(t, kdA + 1.2, .6) * (1 - P(t, 47.3, .4)));
+    pos(o.B.orb, lerp(1290, 800, conv), lerp(720, 560, conv), 1 - .3 * conv); op(o.B.orb, P(t, kdB + 1.2, .6) * (1 - P(t, 47.3, .4)));
+    op(o.mOrb, P(t, 47.2, .5)); pos(o.mOrb, 800, 560, 1 + .3 * win(t, 47.2, 48.6, .3) + .04 * Math.sin(t * 3));
+    // initial message packet (22 → 27)
+    pos(o.pkt, lerp(560, 1040, P(t, 22.4, 4)), 245); op(o.pkt, win(t, 22, 27.4, .4));
+    op(o.pktNote, win(t, 22.8, 27.4, .4)); op(o.pktNote2, win(t, 22.8, 27.4, .4));
+    op(o.eq, P(t, 44.5, .7)); op(o.ident, P(t, 47.6, .5));
+    setText(o.cmpA, 'Alice  ' + hx('SKa', 8)); setText(o.cmpB, 'Bob    ' + hx('SKb', 8) + (LAB.ready && LAB.match ? '  ✓' : ''));
+    op(o.cmpA, P(t, 48, .5)); op(o.cmpB, P(t, 48.4, .5));
+    op(o.att, P(t, 50, .6)); op(o.attT, P(t, 50.4, .5)); op(o.attT2, P(t, 51, .5));
+    op(o.pq, P(t, 54, .7));
+  }
+});
+</script>
+<script>
+/* ---------------------------------------------------------------------
+   SCENE 7: Alice presses Send (encryption)
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Encrypt', title: 'Alice presses Send: the actual encryption', sub: 'Session state → chain key → message key → authenticated encryption', dur: 58,
+  captions: [
+    [0, 'Back to the message. Alice taps <b>Send</b>.'],
+    [4, '<b>Step 1.</b> Her phone reads its existing <b>session state</b> for Bob. It does <i>not</i> fetch Bob\'s public keys again, because the handshake already happened.'],
+    [10, '<b>Step 2.</b> It takes the current <b style="color:#fde68a">sending chain key</b>, a secret that exists only on Alice\'s and Bob\'s phones.'],
+    [16, '<b>Step 3.</b> A KDF (HMAC-SHA256) splits it into a one-time <b style="color:#fde68a">message key</b> and the <i>next</i> chain key, then overwrites the old one.'],
+    [24, 'The message key expands into 80 bytes: an <b>AES-256 key</b>, an <b>HMAC key</b> and an <b>IV</b>.'],
+    [30, '<b>Step 4.</b> The plaintext enters <b>AES-256-CBC</b>… and comes out as <b style="color:#86efac">ciphertext</b>. These bytes are real, computed in your browser.'],
+    [40, 'An <b>HMAC tag</b> is computed over the ciphertext, header and both identities, so any tampering will be detected.'],
+    [46, '<b>Step 5.</b> Header + ciphertext + MAC form the encrypted payload.'],
+    [52, '<b>Step 6.</b> It\'s sent. The message key is deleted and never used again.']
+  ],
+  steps: [
+    [4, 'Session state, not a key lookup', '<p>After the handshake (Scene 6), both phones keep a <b>session record</b>: root key, sending chain key, receiving chain key, current ratchet key pairs, and counters.</p><p>Sending a message is a <b>local</b> operation on that state. There is no round-trip to fetch Bob\'s public keys for every message.</p>'],
+    [16, 'KDF chain step', `<p>A <b>KDF</b> (Key Derivation Function) deterministically derives new keys from a secret. Here it is HMAC-SHA256 with two different constants:</p><div class="f">MK  = HMAC-SHA256(CK, 0x01)   // message key
+CK′ = HMAC-SHA256(CK, 0x02)   // next chain key</div><p>Because HMAC is one-way, <code>CK′</code> reveals nothing about <code>CK</code> or <code>MK</code>. Overwriting CK with CK′ is what gives <b>forward secrecy</b>.</p>`],
+    [24, 'Expanding the message key', '<p><span class="b doc">Documented</span> WhatsApp\'s whitepaper: the Message Key is expanded with HKDF into 80 bytes: 32 for an AES-256 key, 32 for an HMAC-SHA256 key, 16 for an IV.</p>'],
+    [30, 'AEAD: encrypt + authenticate', '<p><b>AEAD</b> = Authenticated Encryption with Associated Data. It provides <i>confidentiality</i> (nobody can read) and <i>integrity</i> (nobody can modify undetected), and also authenticates extra "associated data" that isn\'t encrypted, here the identity keys and header.</p><p>WhatsApp documents <b>AES-256 in CBC mode + HMAC-SHA256</b>, an encrypt-then-MAC construction that fills the AEAD role.</p>'],
+    [46, 'The message header', '<p>The header carries what Bob needs to find the right key: Alice\'s current <b>ratchet public key</b>, the <b>message number</b> N in this chain, and the previous chain length PN. In the standard Double Ratchet these header fields are <i>not encrypted</i>, but they are authenticated by the MAC.</p>']
+  ],
+  tech: `<h3>The six steps</h3>
+<ol><li>Load session state for Bob's device</li><li>Take sending chain key <code>CK</code></li><li><code>MK = HMAC(CK,0x01)</code>; <code>CK ← HMAC(CK,0x02)</code></li><li>Expand MK; AES-256-CBC encrypt</li><li>MAC over AD ‖ header ‖ ciphertext; assemble</li><li>Send; delete MK</li></ol>
+<h3>Algorithms</h3>
+<p><span class="b doc">Documented</span> WhatsApp: AES-256-CBC for encryption, HMAC-SHA256 for authentication, keys from HKDF-expanded 80-byte message-key material.</p>
+<p><span class="b gen">Signal spec</span> The Double Ratchet spec recommends an AEAD built exactly this way (HKDF → AES-256-CBC + HMAC-SHA256).</p>
+<div class="note">Live-lab values: chain keys, MK, ciphertext and MAC are real WebCrypto outputs for <i>this demo session</i>. HKDF info strings and the header encoding are illustrative. MAC truncation to 8 bytes follows libsignal; WhatsApp's exact wire encoding is not published in that detail.</div>
+<div class="warn">Not shown: per-device fan-out. With multi-device, Alice's phone encrypts the message separately for each of Bob's devices (and her own other devices), each with its own session.</div>`,
+  math: `<details open><summary>Go deeper into the mathematics</summary>
+<p><b>Symmetric-key ratchet</b> (KDF chain):</p>
+<div class="f">MKₙ   = HMAC-SHA256(CKₙ, 0x01)
+CKₙ₊₁ = HMAC-SHA256(CKₙ, 0x02)</div>
+<p><b>Expansion:</b></p>
+<div class="f">aesKey ‖ macKey ‖ IV = HKDF-SHA256(MKₙ, len = 80)</div>
+<p><b>AES-256-CBC</b> on 16-byte blocks Pᵢ (PKCS#7 padded, so 38 bytes → 48):</p>
+<div class="f">C₀ = IV
+Cᵢ = AES-256_enc(aesKey, Pᵢ ⊕ Cᵢ₋₁)</div>
+<p><b>Authentication</b> (encrypt-then-MAC):</p>
+<div class="f">AD  = IK_A ‖ IK_B
+tag = HMAC-SHA256(macKey, AD ‖ header ‖ C)[0:8]</div>
+<p><b>Abstractly:</b></p>
+<div class="f">Ciphertext = AEAD_Encrypt(MK, Plaintext, AD)</div>
+<p><b>HMAC</b> itself: <code>HMAC(K,m) = H((K⊕opad) ‖ H((K⊕ipad) ‖ m))</code>, a PRF assuming SHA-256's compression function is one.</p>
+</details>`,
+  build(g) {
+    const o = {};
+    o.bound = shield(g, 800, 490, 1540, 760, C.alice, { rx: 30, sw: 2, dash: '10 8' });
+    o.boundT = T(g, 60, 140, 'ALL OF THIS HAPPENS LOCALLY, ON ALICE\'S PHONE', { size: 14, fill: '#93c5fd', weight: 750, ls: 3, anchor: 'start' });
+    o.ph = phone(g, 190, 500, C.alice, 'Alice', .72);
+    o.bub = bubble(o.ph.screen, 4, -80, MSG2, '#1d4ed8');
+    o.send = G(o.ph.screen, 70, 160); E('circle', { r: 22, fill: C.enc }, o.send); E('path', { d: 'M-8 -9 L11 0 L-8 9 L-5 0 Z', fill: '#03140a' }, o.send);
+    o.ring = E('circle', { cx: 70, cy: 160, r: 22, fill: 'none', stroke: C.enc, 'stroke-width': 3 }, o.ph.screen);
+    o.noFetch = G(g, 1200, 150); T(o.noFetch, 0, 5, '✗ no request for Bob\'s keys: session already exists', { size: 15, fill: '#a5f3fc', weight: 600 });
+    o.b1 = box(g, 520, 250, 270, 92, C.alice, 'Session state', 'root key · chains · counters');
+    o.b2 = box(g, 830, 250, 230, 92, C.priv, 'Chain key CK₀', '', { mono: true, sc: '#fde68a' });
+    o.b3 = box(g, 1110, 250, 210, 92, C.priv, 'KDF', 'HMAC-SHA256');
+    o.mk = tok(g, 1400, 205, 'MK₀', C.priv, { w: 110 }); o.mkT = T(g, 1400, 172, '', { size: 12.5, mono: true, fill: '#fde68a' });
+    o.ck1 = tok(g, 1400, 300, 'CK₁', C.priv, { w: 110 }); o.ck1T = T(g, 1400, 340, 'next chain key', { size: 12.5, fill: C.mut });
+    o.a12 = Ln(g, 657, 250, 712, 250, C.mut, { sw: 2.5, arrow: 'mut' }); o.a23 = Ln(g, 947, 250, 1002, 250, C.mut, { sw: 2.5, arrow: 'mut' });
+    o.a3m = Pth(g, 'M1216 235 L1342 208', C.priv, { sw: 2.5, arrow: 'priv' }); o.a3c = Pth(g, 'M1216 265 L1342 296', C.priv, { sw: 2.5, arrow: 'priv' });
+    o.loop = Pth(g, 'M1400 322 C1400 400 520 400 520 300', C.priv, { sw: 2.5, dash: '7 6', arrow: 'priv' });
+    o.loopT = T(g, 960, 392, 'advance: CK₁ replaces CK₀ in session state', { size: 14, fill: '#fde68a' });
+    o.b4 = box(g, 1400, 450, 220, 74, C.priv, 'HKDF expand', '→ 80 bytes');
+    o.chips = [['aesKey', 1262, 'AESK'], ['macKey', 1390, 'MACK'], ['IV', 1508, 'IV']].map(c => { const ch = tok(g, c[1], 545, c[0], C.priv, { w: 112, h: 34, size: 14 }); ch.v = T(g, c[1], 582, '', { size: 11.5, mono: true, fill: '#fde68a' }); ch.k = c[2]; return ch; });
+    o.a4 = Ln(g, 1400, 375, 1400, 408, C.priv, { sw: 2.5, arrow: 'priv' });
+    o.formula = G(g, 760, 520); R(o.formula, -330, -62, 660, 124, { rx: 16, fill: '#070e1d', stroke: C.dim, sw: 1.5 });
+    o.fT = T(o.formula, 0, -10, '', { size: 19, mono: true, weight: 600, lh: 1.45 });
+    o.ptc = packet(g, 500, 710, MSG2, '#e2e8f0', { w: 290, size: 16, mono: false });
+    o.b5 = box(g, 840, 710, 230, 100, C.enc, 'AES-256-CBC', 'encrypt');
+    o.ctc = packet(g, 1170, 710, ['·· ·· ·· ·· ·· ·· ·· ··', '·· ·· ·· ·· ·· ·· ·· ·· …'], C.enc, { w: 300, size: 15, glow: true });
+    o.ctLab = T(g, 1170, 640, 'CIPHERTEXT', { size: 13, fill: '#86efac', weight: 800, ls: 2 });
+    o.ptLab = T(g, 500, 640, 'PLAINTEXT', { size: 13, fill: C.mut, weight: 800, ls: 2 });
+    o.keyLine1 = Pth(g, 'M1262 562 C1262 620 900 600 870 660', C.priv, { sw: 2, dash: '5 5' });
+    o.keyLine2 = Pth(g, 'M1508 562 C1508 640 940 610 900 660', C.priv, { sw: 2, dash: '5 5' });
+    o.mac = tok(g, 1440, 710, 'MAC', C.enc, { w: 120 }); o.macT = T(g, 1440, 752, '', { size: 12.5, mono: true, fill: '#86efac' });
+    o.macLine = Pth(g, 'M1390 562 L1430 688', C.priv, { sw: 2, dash: '5 5' });
+    o.hdr = tok(g, 1440, 800, 'header', C.pub, { w: 120, size: 15 }); o.hdrT = T(g, 1440, 838, 'ratchet key · N=0 · PN=0', { size: 11.5, mono: true, fill: '#a5f3fc' });
+    o.pay = G(g, 1150, 820);
+    [['header', 150, C.pub], ['ciphertext', 260, C.enc], ['MAC', 100, C.enc]].reduce((x, s) => { R(o.pay, x, -24, s[1], 48, { rx: 8, fill: s[2], op: .16 }); R(o.pay, x, -24, s[1], 48, { rx: 8, stroke: s[2], sw: 2 }); T(o.pay, x + s[1] / 2, 6, s[0], { size: 16, fill: s[2], mono: true, weight: 650 }); return x + s[1] + 6; }, -258);
+    o.out = T(g, 1450, 870, '→ to WhatsApp server', { size: 15, fill: C.srv, weight: 600 });
+    o.badges = [[385, 210], [715, 210], [1005, 210], [705, 670], [1010, 790], [1520, 790]].map((b, i) => badge(g, b[0], b[1], i + 1, C.pub));
+    o.mkDel = T(g, 1400, 236, '', { size: 12, fill: '#fca5a5', weight: 700 });
+    return o;
+  },
+  update(o, t) {
+    op(o.bound, P(t, 0, 1)); flow(o.bound, t, 14); op(o.boundT, P(t, .5, .6)); op(o.ph, P(t, 0, .7));
+    op(o.bub, P(t, 3.2, .4)); pos(o.bub, 4, -80 + 20 * (1 - P(t, 3.2, .4)));
+    pos(o.send, 70, 160, 1 - .2 * win(t, 2.6, 3.2, .2)); op(o.ring, win(t, 2.8, 4, .1)); attr(o.ring, 'r', (22 + 30 * L(t, 2.8, 1.2)).toFixed(1));
+    op(o.noFetch, win(t, 5, 11, .5));
+    const sb = [4, 10, 16, 30, 46, 52];
+    o.badges.forEach((b, i) => op(b, P(t, sb[i], .4)));
+    op(o.b1, P(t, 4, .6)); hl(o.b1, win(t, 4, 10, .5) + win(t, 21, 23.5, .3));
+    op(o.a12, P(t, 10, .4)); op(o.b2, P(t, 10.2, .6) * (1 - .6 * P(t, 21.5, .6))); hl(o.b2, win(t, 10.2, 16, .5));
+    setText(o.b2.st, hx('CK0', 6));
+    op(o.a23, P(t, 16, .4)); op(o.b3, P(t, 16.2, .6)); hl(o.b3, win(t, 16.2, 20, .5));
+    op(o.a3m, P(t, 17.4, .4)); op(o.a3c, P(t, 17.6, .4));
+    op(o.mk, P(t, 17.8, .5) * (1 - P(t, 53.5, .8))); setText(o.mkT, hx('MK0', 5)); op(o.mkT, P(t, 18.2, .5) * (1 - P(t, 53.5, .8)));
+    op(o.ck1, P(t, 18, .5)); op(o.ck1T, P(t, 18.4, .5));
+    op(o.loop, P(t, 20.4, .6)); flow(o.loop, t, 30); op(o.loopT, win(t, 20.8, 26, .5));
+    op(o.a4, P(t, 24, .4)); op(o.b4, P(t, 24.2, .6)); hl(o.b4, win(t, 24.2, 28, .4));
+    o.chips.forEach((c, i) => { op(c, P(t, 25.6 + i * .4, .4)); setText(c.v, hx(c.k, 4)); op(c.v, P(t, 26 + i * .4, .4)); glowTok(c, i === 1 ? win(t, 40, 44, .3) : win(t, 31, 38, .4)); });
+    // Formula card text by phase
+    const f = t < 16 ? '' : t < 24 ? 'MK₀ = HMAC-SHA256(CK₀, 0x01)\nCK₁ = HMAC-SHA256(CK₀, 0x02)' : t < 30 ? 'aesKey ‖ macKey ‖ IV\n= HKDF(MK₀, 80 bytes)' : t < 40 ? 'C = AES-256-CBC(aesKey, IV,\n            plaintext)' : t < 46 ? 'MAC = HMAC-SHA256(macKey,\n   AD ‖ header ‖ C)[0:8]' : 'Ciphertext = AEAD_Encrypt(\n   MK, Plaintext, AD)';
+    setText(o.fT, f); op(o.formula, P(t, 16.4, .5) * (f ? 1 : 0));
+    // Plaintext → AES → ciphertext
+    op(o.ptLab, P(t, 30, .4) * (1 - P(t, 47, .5)));
+    const mv = P(t, 31, 2.6); pos(o.ptc, lerp(500, 840, mv), 710, 1 - .15 * mv);
+    op(o.ptc, P(t, 30, .5) * (1 - P(t, 33.4, .3)));
+    op(o.b5, P(t, 30.2, .6)); hl(o.b5, win(t, 32.6, 37, .4));
+    op(o.keyLine1, win(t, 31, 38, .4)); op(o.keyLine2, win(t, 31, 38, .4)); flow(o.keyLine1, t, 30); flow(o.keyLine2, t, 30);
+    const real = hexLines('CT', 8, 2), mp = L(t, 34, 3);
+    setText(o.ctc.t, mp < 1 ? morphLines(MSG2, real, mp, 7) : real.join('\n'));
+    pos(o.ctc, lerp(950, 1170, P(t, 33.6, 1.4)), 710); op(o.ctc, P(t, 33.6, .5) * (1 - P(t, 47, .5))); op(o.ctLab, P(t, 35, .5) * (1 - P(t, 47, .5)));
+    op(o.macLine, win(t, 40, 45, .3)); op(o.mac, P(t, 41, .5) * (1 - P(t, 47, .5))); setText(o.macT, hx('MAC', 8)); op(o.macT, P(t, 41.6, .5) * (1 - P(t, 47, .5)));
+    op(o.hdr, P(t, 42.5, .5) * (1 - P(t, 47, .5))); op(o.hdrT, P(t, 43, .5) * (1 - P(t, 47, .5)));
+    // Payload assemble (46) and fly out (52)
+    const fly = P(t, 52.4, 2.6); pos(o.pay, lerp(1150, 1900, fly), 820, 1 - .3 * fly); op(o.pay, P(t, 46.6, .6));
+    op(o.out, win(t, 52.4, 57, .4));
+    op(o.mkDel, P(t, 53.5, .5)); setText(o.mkDel, 'MK₀ deleted');
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 8: What the server receives
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Server', title: 'What exactly does the server receive?', sub: 'Routing information, yes. Readable content, no.', dur: 46,
+  captions: [
+    [0, 'The encrypted payload leaves Alice\'s phone and arrives at WhatsApp\'s servers.'],
+    [5, 'What does the server actually get? Let\'s open the envelope the way the server would.'],
+    [9, 'The server tries to read the body and fails. It has no message key, no chain key and no private key, so there is nothing to decrypt with.'],
+    [15.5, 'Left: what the server <b>can</b> process to do its job. Right: what it <b>cannot</b> decrypt.'],
+    [28, 'If Bob is offline, the server stores the <i>encrypted</i> message and delivers it when his phone reconnects.'],
+    [39.5, 'Remember: end-to-end encryption protects <b>content</b>. It doesn\'t automatically hide <b>metadata</b> such as who messaged whom, and when.']
+  ],
+  steps: [
+    [5, 'Anatomy of the envelope', '<p>The server needs <b>routing information</b>: the destination account and device, the sender, timestamps, and size. That lives in the outer envelope, which is protected by transport encryption (Noise) on the wire but visible to the server.</p><p>The <b>body</b> is the Signal-protocol ciphertext: the header (ratchet public key, counters), the AES-CBC ciphertext and the MAC.</p>'],
+    [9, 'Why the server can\'t decrypt', '<p>Decryption needs the message key, which needs the chain key, which came from the root key, which came from X3DH, which needed Alice\'s or Bob\'s <b>private keys</b>. The server holds only public keys, so the chain of derivation is broken at the very first step.</p><p>Even the header\'s ratchet public key is just another public key.</p>'],
+    [15.5, 'Metadata vs content', '<p><b>Content</b> (text, media, the message keys) is end-to-end encrypted. <b>Metadata</b> is different: to route messages the service necessarily learns who is sending to whom, when, from which IP, and roughly how large the message is.</p><p>How much metadata is retained or logged is governed by WhatsApp\'s policies, not by the cryptography.</p>'],
+    [28, 'Store-and-forward', '<p>When the recipient is offline, the encrypted payload is queued on the server and delivered when the device comes online. WhatsApp states that undelivered messages are deleted from its servers after 30 days. Once delivered, the server removes its copy.</p><p>Media is uploaded separately as an <b>encrypted blob</b>. The decryption key and hash travel inside the E2E-encrypted message.</p>']
+  ],
+  tech: `<h3>Server responsibilities</h3>
+<ul><li>Authenticate devices (transport layer, Noise Pipes)</li><li>Route envelopes to the destination account/device(s)</li><li>Queue encrypted messages for offline devices</li><li>Delivery receipts, push-notification triggers</li><li>Serve public prekey bundles (Scene 5)</li></ul>
+<h3>Can process vs cannot decrypt</h3>
+<table class="t"><tr><th>Can process</th><th>Cannot decrypt</th></tr>
+<tr><td>Destination account &amp; device IDs</td><td>Message text</td></tr>
+<tr><td>Sender identity, timestamps</td><td>Photos, voice, documents (content)</td></tr>
+<tr><td>Payload size, delivery state</td><td>Message / chain / root keys</td></tr>
+<tr><td>IP address, online status</td><td>Any private key</td></tr></table>
+<div class="note">The list of metadata fields here is a general description of what any message relay needs. WhatsApp's precise server-side data model is governed by its privacy policy, not by the encryption whitepaper.</div>`,
+  math: `<h3>What a passive observer learns from the ciphertext</h3>
+<div class="f">|C| = 16·⌈(|m|+1)/16⌉   (AES-CBC + PKCS#7)
+38-byte message → 48-byte ciphertext</div>
+<p>So length is roughly visible (to the nearest block). Content is not: under a fresh key and IV, AES-256-CBC ciphertext is computationally indistinguishable from random to anyone without <code>aesKey</code>.</p>
+<h3>Security reduction (informal)</h3>
+<div class="f">Server would need MK
+  MK  ← CK  ← RK  ← X3DH(private keys)
+  ⇒ break X25519 (CDH) or HMAC/HKDF (PRF) or AES</div>`,
+  build(g) {
+    const o = {};
+    o.top = G(g);
+    o.Aav = avatar(o.top, 180, 170, C.alice, 'A', null, .9); o.Bav = avatar(o.top, 1420, 170, C.bob, 'B', null, .9);
+    o.srv = server(o.top, 800, 170, .45, ''); o.srvT = T(o.top, 800, 255, 'WhatsApp server', { size: 16, fill: C.srv, weight: 650 });
+    o.l1 = Pth(o.top, 'M230 170 H735', C.dim, { sw: 3, dash: '6 9' }); o.l2 = Pth(o.top, 'M865 170 H1370', C.dim, { sw: 3, dash: '6 9' });
+    o.pk = packet(g, 0, 0, ['▓▓ E2E ▓▓'], C.enc, { w: 130, size: 14, glow: true });
+    o.offT = T(g, 1420, 250, 'offline', { size: 15, fill: C.mut, weight: 700, ls: 1 });
+    o.queue = G(g, 800, 300); R(o.queue, -130, -20, 260, 40, { rx: 10, fill: '#06170e', stroke: C.enc, sw: 1.5 }); T(o.queue, 0, 6, 'queued, still encrypted', { size: 14, fill: '#86efac', weight: 600 });
+    o.deliv = check(g, 1480, 130, C.enc, .8);
+    // Inspection card
+    o.insp = G(g, 800, 540);
+    R(o.insp, -440, -210, 880, 420, { rx: 20, fill: '#070d1a', stroke: C.srv, sw: 2 });
+    T(o.insp, -410, -172, 'ENVELOPE AS SEEN BY THE SERVER', { size: 14, fill: C.mut, weight: 800, ls: 2, anchor: 'start' });
+    const meta = [['to', 'Bob · device 1'], ['from', 'Alice · device 1'], ['time', '2026-12-20 09:41:07'], ['size', '≈ 96 bytes']];
+    o.meta = meta.map((m, i) => { const mg = G(o.insp, -410, -120 + i * 38); T(mg, 0, 0, m[0], { size: 15, fill: C.mut, mono: true, anchor: 'start' }); T(mg, 80, 0, m[1], { size: 16, fill: C.srv, mono: true, anchor: 'start', weight: 600 }); return { g: mg }; });
+    o.body = G(o.insp, 0, 110); R(o.body, -410, -70, 820, 140, { rx: 12, fill: '#04130b', stroke: C.enc, sw: 2 });
+    T(o.body, -390, -40, 'BODY · Signal-protocol ciphertext', { size: 13, fill: '#86efac', weight: 800, ls: 1.5, anchor: 'start' });
+    o.bodyT = T(o.body, -390, 0, '', { size: 16, fill: '#86efac', mono: true, anchor: 'start', lh: 1.4 });
+    o.scan = R(o.insp, -420, -200, 10, 400, { rx: 5, fill: C.pub, op: .8, glow: 'glow' });
+    o.stamp = G(o.insp, 230, 110, 1); R(o.stamp, -150, -34, 300, 68, { rx: 12, fill: '#2a0a10', stroke: C.thr, sw: 3 }); T(o.stamp, 0, 9, 'DECRYPT?  ✗  NO KEY', { size: 22, fill: '#fecaca', weight: 800, ls: 2 });
+    o.routeTag = T(o.insp, 380, -120, 'routing metadata', { size: 14, fill: C.srv, anchor: 'end', weight: 600 });
+    // Split panels
+    o.left = G(g, 0, 0); R(o.left, 70, 320, 700, 500, { rx: 20, fill: '#0b0f19', stroke: C.srv, sw: 2 });
+    T(o.left, 420, 365, 'WHAT THE SERVER CAN PROCESS', { size: 17, fill: C.srv, weight: 800, ls: 2 });
+    o.right = G(g, 0, 0); R(o.right, 830, 320, 700, 500, { rx: 20, fill: '#04120a', stroke: C.enc, sw: 2, glow: true });
+    T(o.right, 1180, 365, 'WHAT IT CANNOT DECRYPT', { size: 17, fill: '#86efac', weight: 800, ls: 2 });
+    const L1 = ['Destination account & device', 'Sender account & device', 'Timestamps & delivery receipts', 'Approximate size of payload', 'IP address / connection info', 'Queue while recipient is offline'];
+    const R1 = ['The message text', 'Photos, voice notes, files', 'Message keys & chain keys', 'Root keys & session state', 'Any private key', 'Who\'s in the photo, what was said'];
+    o.li = L1.map((s, i) => { const lg = G(o.left, 0, 0); E('circle', { cx: 120, cy: 425 + i * 62, r: 6, fill: C.srv }, lg); T(lg, 142, 431 + i * 62, s, { size: 19, anchor: 'start', fill: '#cbd5e1' }); return { g: lg }; });
+    o.ri = R1.map((s, i) => { const lg = G(o.right, 0, 0); padlock(lg, 882, 418 + i * 62, C.enc, .38); T(lg, 912, 431 + i * 62, s, { size: 19, anchor: 'start', fill: '#dcfce7' }); return { g: lg }; });
+    o.caveat = banner(g, 800, 860, 1200, 'E2EE protects content. Metadata is a separate privacy question.', C.priv, '#1a1405', { size: 19, tc: '#fde68a' });
+    return o;
+  },
+  update(o, t) {
+    op(o.top, P(t, 0, .7)); blink(o.srv.leds, t); flow(o.l1, t); flow(o.l2, t);
+    // Packet: Alice → server (0.8–4.5); later server → Bob (37.5–40)
+    let px = 180, vis = 0;
+    if (t < 5) { px = lerp(230, 800, P(t, .8, 3.6)); vis = win(t, .8, 5, .3); }
+    else if (t > 36.5) { px = lerp(800, 1370, P(t, 37, 2.6)); vis = win(t, 36.6, 39.9, .3); }
+    pos(o.pk, px, 170); op(o.pk, vis);
+    // Bob offline → online
+    const off = t > 28 && t < 36.5; attr(o.Bav.g, 'opacity', (P(t, 0, .7) * (off ? .35 : 1)).toFixed(2));
+    op(o.offT, off ? P(t, 28.4, .4) : 0); setText(o.offT, 'offline');
+    op(o.queue, win(t, 30, 37.4, .4)); op(o.deliv, P(t, 39.6, .4));
+    // Inspection (5 → 15.5)
+    op(o.insp, win(t, 5, 15.6, .6)); o.meta.forEach((m, i) => op(m, P(t, 5.8 + i * .4, .4)));
+    setText(o.bodyT, [hexLines('HDR', 12, 1)[0].replace(' …', '') + '  (header)', hexLines('CT', 12, 1)[0].replace(' …', '') + ' …', 'mac ' + hx('MAC', 8, ' ')].join('\n'));
+    op(o.body, P(t, 7.4, .5));
+    const sc = L(t, 9, 3); attr(o.scan, 'x', (-420 + sc * 830).toFixed(1)); op(o.scan, sc > 0 && sc < 1 ? .8 : 0);
+    op(o.stamp, P(t, 11.6, .3)); pos(o.stamp, 230, 110, 1 + .3 * (1 - P(t, 11.6, .3)), -6);
+    op(o.routeTag, P(t, 10, .5));
+    // Split panels (15.5 → 46)
+    op(o.left, P(t, 15.6, .7)); op(o.right, P(t, 16, .7));
+    o.li.forEach((l, i) => op(l, P(t, 16.6 + i * 1.3, .5))); o.ri.forEach((r, i) => op(r, P(t, 17.2 + i * 1.3, .5)));
+    op(o.caveat, P(t, 39.5, .7));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 9: Bob decrypts
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Decrypt', title: 'Bob receives the message: decryption', sub: 'The same derivation, run in reverse on Bob\'s phone', dur: 46,
+  captions: [
+    [0, 'The encrypted payload reaches Bob\'s phone.'],
+    [3, '<b>Step 1.</b> Bob\'s phone loads its session state for Alice.'],
+    [9, '<b>Step 2.</b> The header names Alice\'s ratchet key and message number N, which identifies the right <b>receiving chain</b>.'],
+    [15, '<b>Step 3.</b> Bob\'s receiving chain key is identical to Alice\'s sending chain key, so the same HMAC step yields the <b>same message key</b>.'],
+    [23, '<b>Step 4.</b> First verify the MAC. If even one bit was altered, decryption stops here. Then AES-256-CBC decrypts…'],
+    [31, '<b>Step 5.</b> …and the original plaintext is back, decrypted <i>locally</i> on Bob\'s phone.'],
+    [38, 'The message key is deleted. The server never saw readable text at any point.']
+  ],
+  steps: [
+    [9, 'Finding the right chain', '<p>Each message header carries the sender\'s current <b>ratchet public key</b> and counters <code>N</code> (index in the chain) and <code>PN</code> (length of the previous chain).</p><p>If the ratchet key is new, Bob first performs a <b>DH ratchet step</b> (Scene 10) to create the matching receiving chain. If messages arrived out of order, Bob advances the chain and keeps the <b>skipped message keys</b> for a limited time.</p>'],
+    [15, 'Same key, computed twice', '<p>Both chains started from the shared root key in Scene 6, so <code>CK_recv(Bob) = CK_send(Alice)</code>. Applying <code>MK = HMAC(CK, 0x01)</code> gives identical message keys on both phones, again without the key ever being transmitted.</p>'],
+    [23, 'Verify-then-decrypt', '<p>Bob recomputes <code>HMAC(macKey, AD ‖ header ‖ C)</code> and compares it to the received tag in <b>constant time</b>. Only if they match does he decrypt. That blocks tampering and padding-oracle style attacks on CBC.</p><p>Because AD includes both identity keys, a message can\'t be replayed into a different session.</p>'],
+    [38, 'Clean-up', '<p>After successful decryption the message key is deleted, and the receiving chain key has already moved forward. Copying Bob\'s phone storage later won\'t yield this message key.</p>']
+  ],
+  tech: `<h3>Decryption steps</h3>
+<ol><li>Load session for Alice's device</li><li>Parse header: ratchet key, N, PN; DH-ratchet if needed; select receiving chain</li><li>Advance chain to N; <code>MK = HMAC(CK,0x01)</code>; expand to aesKey/macKey/IV</li><li>Verify MAC (constant time) → AES-256-CBC decrypt → strip padding</li><li>Deliver plaintext to the UI; delete MK</li></ol>
+<h3>Locality</h3>
+<p>All of it runs on Bob's device. The server forwards ciphertext and never receives a decrypted copy.</p>
+<h3>Out-of-order delivery</h3>
+<p><span class="b gen">Signal spec</span> Skipped message keys are stored (with a cap) so late messages can still be decrypted. The cap prevents attackers from forcing unbounded computation.</p>
+<div class="note">Live lab: the MAC check and AES decryption shown were actually executed by your browser, and the round-trip result is in the Live lab tab.</div>`,
+  math: `<details open><summary>Go deeper into the mathematics</summary>
+<div class="f">MK  = HMAC-SHA256(CK_recv, 0x01)       // same as Alice's MK
+aesKey ‖ macKey ‖ IV = HKDF(MK, 80)
+tag' = HMAC-SHA256(macKey, AD ‖ header ‖ C)[0:8]
+if tag' ≠ tag  → reject
+Pᵢ = AES-256_dec(aesKey, Cᵢ) ⊕ Cᵢ₋₁   (C₀ = IV)
+Plaintext = unpad(P₁ ‖ P₂ ‖ P₃)</div>
+<p>Abstractly:</p>
+<div class="f">Plaintext = AEAD_Decrypt(MK, Ciphertext, AD)
+          (or ⊥ if authentication fails)</div>
+</details>`,
+  build(g) {
+    const o = {};
+    o.bound = shield(g, 800, 490, 1540, 760, C.bob, { rx: 30, sw: 2, dash: '10 8' });
+    o.boundT = T(g, 60, 140, 'ALL OF THIS HAPPENS LOCALLY, ON BOB\'S PHONE', { size: 14, fill: '#d8b4fe', weight: 750, ls: 3, anchor: 'start' });
+    o.ph = phone(g, 1410, 500, C.bob, 'Bob', .72);
+    o.bub = bubble(o.ph.screen, -4, -80, MSG2, '#4c1d95');
+    o.inPk = packet(g, 0, 0, ['header | C | MAC'], C.enc, { w: 230, size: 15, glow: true });
+    o.b1 = box(g, 210, 250, 230, 92, C.pub, 'Header', 'ratchet key · N = 0', { sc: '#a5f3fc' });
+    o.b2 = box(g, 490, 250, 240, 92, C.bob, 'Session state', 'select chain');
+    o.b3 = box(g, 775, 250, 240, 92, C.priv, 'Receiving CK₀', '', { mono: true, sc: '#fde68a' });
+    o.b4 = box(g, 1060, 250, 200, 92, C.priv, 'KDF', 'HMAC-SHA256');
+    o.a = [[327, 368], [612, 652], [897, 957]].map(x => Ln(g, x[0], 250, x[1], 250, C.mut, { sw: 2.5, arrow: 'mut' }));
+    o.mk = tok(g, 1060, 380, 'MK₀', C.priv, { w: 110 }); o.mkT = T(g, 1160, 386, '', { size: 12.5, mono: true, fill: '#fde68a', anchor: 'start' });
+    o.mkA = Ln(g, 1060, 298, 1060, 356, C.priv, { sw: 2.5, arrow: 'priv' });
+    o.same = T(g, 775, 330, 'identical to Alice\'s sending chain key', { size: 13.5, fill: '#fde68a' });
+    o.chips = [['aesKey', 930], ['macKey', 1060], ['IV', 1190]].map(c => tok(g, c[1], 470, c[0], C.priv, { w: 112, h: 34, size: 14 }));
+    o.formula = G(g, 470, 470); R(o.formula, -330, -56, 660, 112, { rx: 16, fill: '#070e1d', stroke: C.dim, sw: 1.5 });
+    o.fT = T(o.formula, 0, -8, '', { size: 19, mono: true, weight: 600, lh: 1.45 });
+    o.ctc = packet(g, 210, 700, hexLines('CT', 8, 2), C.enc, { w: 290, size: 15, glow: true });
+    o.b5 = box(g, 520, 700, 220, 100, C.enc, 'Verify MAC', 'constant-time compare');
+    o.vchk = check(g, 610, 650, C.enc, .9);
+    o.b6 = box(g, 820, 700, 220, 100, C.enc, 'AES-256-CBC', 'decrypt');
+    o.ptc = packet(g, 1110, 700, MSG2, '#e2e8f0', { w: 290, size: 16, mono: false });
+    o.ptLab = T(g, 1110, 632, 'PLAINTEXT RECOVERED', { size: 13, fill: C.txt, weight: 800, ls: 2 });
+    o.kl = Pth(g, 'M930 487 C930 560 840 580 830 648', C.priv, { sw: 2, dash: '5 5' });
+    o.kl2 = Pth(g, 'M1060 487 C1060 560 560 560 530 648', C.priv, { sw: 2, dash: '5 5' });
+    o.badges = [[95, 210], [375, 210], [660, 210], [405, 660], [1110, 790]].map((b, i) => badge(g, b[0], b[1], i + 1, C.pub));
+    o.del = T(g, 1060, 425, 'MK₀ deleted', { size: 13, fill: '#fca5a5', weight: 700 });
+    o.skip = T(g, 700, 835, 'Out-of-order messages? Skipped keys are derived and kept briefly, with a strict cap.', { size: 16, fill: C.mut });
+    o.local = T(g, 700, 865, 'Decrypted on Bob\'s device. The server never had readable text.', { size: 18, fill: '#d8b4fe', weight: 650 });
+    return o;
+  },
+  update(o, t) {
+    op(o.bound, P(t, 0, 1)); flow(o.bound, t, 14); op(o.boundT, P(t, .5, .6)); op(o.ph, P(t, 0, .7));
+    const ip = P(t, .4, 2.4); pos(o.inPk, lerp(-150, 210, ip), lerp(500, 470, ip)); op(o.inPk, P(t, .4, .3) * (1 - P(t, 3, .4)));
+    [3, 9, 15, 23, 31].forEach((s, i) => op(o.badges[i], P(t, s, .4)));
+    op(o.b1, P(t, 3, .5)); hl(o.b1, win(t, 9, 12, .4));
+    op(o.a[0], P(t, 3.6, .4)); op(o.b2, P(t, 3.6, .5)); hl(o.b2, win(t, 3.6, 9, .4) + win(t, 10, 13, .3));
+    op(o.a[1], P(t, 11, .4)); op(o.b3, P(t, 11.4, .5)); hl(o.b3, win(t, 12, 17, .4)); setText(o.b3.st, hx('CK0', 6));
+    op(o.same, win(t, 15, 22, .5));
+    op(o.a[2], P(t, 15.6, .4)); op(o.b4, P(t, 15.8, .5)); hl(o.b4, win(t, 16, 19.5, .4));
+    op(o.mkA, P(t, 17.2, .4)); op(o.mk, P(t, 17.6, .5) * (1 - P(t, 38.5, .8))); setText(o.mkT, hx('MK0', 5)); op(o.mkT, P(t, 18, .5) * (1 - P(t, 38.5, .8)));
+    o.chips.forEach((c, i) => { op(c, P(t, 19.4 + i * .4, .4)); glowTok(c, i === 1 ? win(t, 23, 26.5, .3) : win(t, 26.5, 31, .3)); });
+    const f = t < 15 ? '' : t < 19 ? 'MK₀ = HMAC-SHA256(CK₀, 0x01)' : t < 23 ? 'aesKey ‖ macKey ‖ IV\n= HKDF(MK₀, 80 bytes)' : t < 26.5 ? 'HMAC(macKey, AD‖hdr‖C) == tag ?' : 'Plaintext = AEAD_Decrypt(\n   MK, Ciphertext, AD)';
+    setText(o.fT, f); op(o.formula, f ? P(t, 15.2, .5) : 0);
+    // Ciphertext → verify → decrypt → plaintext
+    setText(o.ctc.t, hexLines('CT', 8, 2).join('\n'));
+    const cm = P(t, 26.4, 2.4); pos(o.ctc, lerp(210, 820, cm), 700, 1 - .1 * cm); op(o.ctc, P(t, 22.6, .5) * (1 - P(t, 28.6, .3)));
+    op(o.b5, P(t, 23, .5)); hl(o.b5, win(t, 23.4, 26.8, .4)); op(o.vchk, P(t, 25.4, .3)); pos(o.vchk, 610, 650, .9 + .3 * win(t, 25.4, 26.2, .2));
+    op(o.b6, P(t, 23.4, .5)); hl(o.b6, win(t, 27, 31, .4));
+    op(o.kl, win(t, 26.5, 31, .3)); op(o.kl2, win(t, 23, 26.6, .3)); flow(o.kl, t, 30); flow(o.kl2, t, 30);
+    const mp = L(t, 28.6, 2.6); setText(o.ptc.t, mp < 1 ? morphLines(hexLines('CT', 8, 2), MSG2, mp, 3) : MSG2.join('\n'));
+    pos(o.ptc, lerp(920, 1110, P(t, 28.4, 1.4)), 700); op(o.ptc, P(t, 28.4, .4) * (1 - P(t, 33.6, .5))); op(o.ptLab, win(t, 30.5, 34, .4));
+    const into = P(t, 32.4, 1.4); op(o.bub, P(t, 33.4, .5)); pos(o.bub, -4, -80 + 30 * (1 - into));
+    op(o.del, P(t, 38.5, .5)); op(o.skip, P(t, 40, .6)); op(o.local, P(t, 41.5, .6));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 10: The Double Ratchet
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Ratchet', title: 'What happens to keys after every message?', sub: 'The Double Ratchet: forward secrecy and self-healing', dur: 66,
+  captions: [
+    [0, 'Every message gets its own key. Watch the <b>symmetric-key ratchet</b> turn: each chain key produces a message key and the next chain key.'],
+    [4, 'Message 1 → Key 1. Used once, then deleted.'],
+    [12, 'Message 2, 3, 4… a fresh key each time. There is no single permanent encryption key.'],
+    [19.5, 'Suppose an attacker steals today\'s chain key. Can they go back and decrypt yesterday\'s messages? No: HMAC only turns forward. This is <b>forward secrecy</b>.'],
+    [25, 'There is a second ratchet. Whenever the conversation changes direction, each side sends a <b>new ratchet public key</b>…'],
+    [29, '…and a fresh Diffie-Hellman result is mixed into the <b style="color:#fde68a">root key</b>, spawning brand-new chains. This is the <b>Diffie-Hellman ratchet</b>.'],
+    [45, 'Now the worst case: the attacker briefly compromises the device and copies the current chain key.'],
+    [49.5, 'Until the next DH ratchet step they can derive upcoming message keys…'],
+    [53.5, '…but the next step uses a <b>new private key the attacker never saw</b>. The session heals itself. This is <b>post-compromise security</b>.'],
+    [60, 'Past messages stay safe (forward secrecy). The future recovers (post-compromise security), as long as the attacker has lost access to the device.']
+  ],
+  steps: [
+    [0, 'Symmetric-key ratchet', '<p>Each chain key <code>CKₙ</code> yields a message key <code>MKₙ₊₁ = HMAC(CKₙ, 0x01)</code> and the next chain key <code>CKₙ₊₁ = HMAC(CKₙ, 0x02)</code>. The old chain key is overwritten and the message key deleted after use.</p><p>The live hex values on screen are real HMAC-SHA256 outputs, and all four message keys are completely different.</p>'],
+    [19.5, 'Forward secrecy', '<p>If an attacker obtains the <i>current</i> state, they cannot compute <i>earlier</i> message keys: reversing HMAC-SHA256 is infeasible, and the old keys were deleted. Messages already received stay protected.</p><div class="note">Forward secrecy protects past messages only if they and their keys were actually deleted. A screenshot, an unencrypted backup or a stored chat history is outside what the ratchet can protect.</div>'],
+    [25, 'Diffie-Hellman ratchet', '<p>Each message header carries the sender\'s current ratchet public key. When a party receives a <i>new</i> ratchet key, it computes a fresh DH output and updates the root key:</p><div class="f">(RK′, CK) = KDF_RK(RK, DH(my_ratchet_priv, their_ratchet_pub))</div><p>It then generates its own new ratchet key pair for its replies. Each turn of the conversation injects fresh randomness.</p>'],
+    [45, 'Post-compromise security', '<p>If an attacker steals the session state but then <b>loses access</b>, the next DH ratchet step mixes in a DH output computed from a <b>new</b> private key generated after the compromise. A passive attacker can\'t compute it, so they\'re locked out again. This is also called "self-healing" or "future secrecy".</p><div class="warn">Healing fails if the attacker keeps ongoing access (e.g. malware), or actively impersonates the victim during the window.</div>']
+  ],
+  tech: `<h3>Two ratchets, one algorithm</h3>
+<table class="t"><tr><th>Ratchet</th><th>Turns when</th><th>Gives</th></tr>
+<tr><td>Symmetric (KDF chain)</td><td>Every message</td><td>Forward secrecy, unique keys</td></tr>
+<tr><td>Diffie-Hellman</td><td>Each change of speaker</td><td>Post-compromise security</td></tr></table>
+<h3>Key hierarchy</h3>
+<div class="f pre">X3DH ─▶ Root key RK
+          ├─(DH ratchet)─▶ RK′, sending chain CK
+          │                   └─▶ MK₁, MK₂, MK₃ …
+          └─(DH ratchet)─▶ RK″, receiving chain CK
+                              └─▶ MK₁, MK₂ …</div>
+<p><span class="b doc">Documented</span> WhatsApp's whitepaper describes this structure: chain-key derivation with HMAC-SHA256, and new ephemeral Curve25519 keys exchanged with each message round-trip to update the root key.</p>
+<p><span class="b gen">Signal</span> Signal has since added a post-quantum "sparse" ratchet (SPQR, 2025) alongside the DH ratchet. <span class="b und">Not documented for WhatsApp</span></p>`,
+  math: `<details open><summary>Go deeper into the mathematics</summary>
+<p><b>Root-key KDF</b> (Signal spec, HKDF-SHA256):</p>
+<div class="f">(RK′, CKₛ) = HKDF(salt = RK, IKM = DH(dhₛ, DHᵣ), 64 B)</div>
+<p><b>Chain KDF:</b></p>
+<div class="f">MKₙ₊₁ = HMAC(CKₙ, 0x01)
+CKₙ₊₁ = HMAC(CKₙ, 0x02)</div>
+<p><b>Forward secrecy argument:</b> given CKₙ, computing CKₙ₋₁ requires inverting HMAC-SHA256 (a PRF), i.e. finding a preimage, which takes ≈ 2²⁵⁶ work.</p>
+<p><b>Healing argument:</b> after a new ratchet pair (x, X=x·G) is generated post-compromise, the next root key depends on DH(x, B) = x·B. The attacker sees only X and B, which is the CDH problem again.</p>
+</details>`,
+  build(g) {
+    const o = {};
+    // Phase A: symmetric chain
+    o.A = G(g);
+    T(o.A, 800, 135, 'SYMMETRIC-KEY RATCHET', { size: 16, fill: C.mut, weight: 800, ls: 3 });
+    const xs = [170, 485, 800, 1115, 1430];
+    o.cks = xs.map((x, i) => { const tk = tok(o.A, x, 230, 'CK' + i, C.priv, { w: 110, h: 46, size: 18 }); tk.v = T(o.A, x, 280, '', { size: 12, mono: true, fill: '#fde68a' }); return tk; });
+    o.arr = xs.slice(0, 4).map((x, i) => { const a = Ln(o.A, x + 60, 230, xs[i + 1] - 62, 230, C.priv, { sw: 3, arrow: 'priv' }); a.lab = T(o.A, (x + xs[i + 1]) / 2, 216, 'HMAC(·,0x02)', { size: 12, fill: C.mut, mono: true }); return a; });
+    o.mks = xs.slice(0, 4).map((x, i) => {
+      const mx = (x + xs[i + 1]) / 2, gg = G(o.A, 0, 0);
+      const dl = Pth(gg, `M${x + 20} 254 Q${mx - 40} 330 ${mx} 360`, C.priv, { sw: 2, arrow: 'priv' });
+      const mk = tok(gg, mx, 385, 'MK' + (i + 1), C.priv, { w: 96, h: 40 }); const v = T(gg, mx, 428, '', { size: 12, mono: true, fill: '#fde68a' });
+      const env = packet(gg, mx, 500, ['Message ' + (i + 1)], C.enc, { w: 160, size: 15 });
+      const del = T(gg, mx, 560, 'key deleted', { size: 13, fill: '#fca5a5', weight: 700 });
+      return { g: gg, dl, mk, v, env, del };
+    });
+    o.fsAtt = attacker(o.A, 1430, 700, .8, 'has CK4');
+    o.fsBack = Pth(o.A, 'M1380 300 C1200 360 700 360 230 300', C.thr, { sw: 3, dash: '8 7', arrow: 'thr' });
+    o.fsX = cross(o.A, 800, 345, C.thr, 1.3);
+    o.fsT = T(o.A, 800, 660, 'HMAC is one-way: CK4 reveals nothing about CK0–CK3 or MK1–MK4', { size: 20, fill: '#fca5a5', weight: 650 });
+    o.fsT2 = T(o.A, 800, 695, 'FORWARD SECRECY', { size: 18, fill: '#86efac', weight: 800, ls: 3 });
+    // Phase B: DH ratchet
+    o.B = G(g);
+    T(o.B, 800, 135, 'DIFFIE-HELLMAN RATCHET', { size: 16, fill: C.mut, weight: 800, ls: 3 });
+    o.aAv = avatar(o.B, 110, 640, C.alice, 'A', 'ALICE', .85); o.bAv = avatar(o.B, 1490, 640, C.bob, 'B', 'BOB', .85);
+    const rx = [260, 620, 980, 1340];
+    o.rks = rx.map((x, i) => tok(o.B, x, 350, 'RK' + i, C.priv, { w: 100, h: 46, size: 18 }));
+    o.rkLab = T(o.B, 160, 300, 'root chain', { size: 14, fill: '#fde68a', anchor: 'start', weight: 600 });
+    const dhs = [['A₁', 'DH(a₁, B₀)', 'Alice → Bob chain', C.alice, 1], ['B₁', 'DH(b₁, A₁)', 'Bob → Alice chain', C.bob, -1], ['A₂', 'DH(a₂, B₁)', 'Alice → Bob chain (new)', C.alice, 1]];
+    o.dh = dhs.map((d, i) => {
+      const mx = (rx[i] + rx[i + 1]) / 2, gg = G(o.B, 0, 0);
+      const a1 = Ln(gg, rx[i] + 52, 350, rx[i + 1] - 54, 350, C.priv, { sw: 3, arrow: 'priv' });
+      const kdf = G(gg, mx, 350); E('rect', { x: -22, y: -22, width: 44, height: 44, transform: 'rotate(45)', fill: '#0a1222', stroke: C.priv, 'stroke-width': 2 }, kdf); T(kdf, 0, 5, 'KDF', { size: 11, fill: '#fde68a', weight: 800 });
+      const dhb = box(gg, mx, 490, 170, 56, C.enc, d[1], null, { size: 16 }); const up = Ln(gg, mx, 462, mx, 376, C.enc, { sw: 2.5, arrow: 'enc' });
+      const ck = tok(gg, mx, 205, 'CK', d[3], { w: 80, h: 36, size: 15 }); const upc = Ln(gg, mx, 326, mx, 226, d[3], { sw: 2.5, arrow: i === 1 ? 'bob' : 'alice' });
+      const ckL = T(gg, mx, 172, d[2], { size: 13, fill: C.mut });
+      const env = packet(o.B, 0, 0, ['new key ' + d[0]], C.pub, { w: 150, size: 14 });
+      return { g: gg, a1, kdf, dhb, up, ck, upc, ckL, env, dir: d[4] };
+    });
+    o.bNote = T(o.B, 800, 790, 'Each new DH output is mixed into the root key, so every reply brings fresh randomness.', { size: 18, fill: C.mut });
+    // Phase C: compromise & heal
+    o.Cg = G(g);
+    T(o.Cg, 800, 135, 'COMPROMISE  →  HEAL', { size: 16, fill: C.mut, weight: 800, ls: 3 });
+    o.base = Ln(o.Cg, 90, 400, 1510, 400, C.dim, { sw: 4 });
+    const node = (x, col, lab, dash) => { const gg = G(o.Cg, x, 400); E('circle', { r: 20, fill: col, 'fill-opacity': .15, stroke: col, 'stroke-width': 3, 'stroke-dasharray': dash }, gg); T(gg, 0, 5, lab, { size: 12, fill: col, mono: true, weight: 700 }); return { g: gg }; };
+    o.seg0 = [160, 250, 340].map((x, i) => node(x, C.enc, 'MK', '4 4'));
+    o.seg0T = T(o.Cg, 250, 465, 'past messages', { size: 15, fill: '#86efac', weight: 600 }); o.seg0T2 = T(o.Cg, 250, 488, '(keys deleted)', { size: 13, fill: C.mut });
+    o.bolt = G(o.Cg, 450, 400); E('path', { d: 'M6 -44 L-16 4 L0 4 L-8 44 L18 -8 L2 -8 Z', fill: C.thr, filter: 'url(#glow)' }, o.bolt);
+    o.boltT = T(o.Cg, 450, 320, 'chain key stolen', { size: 16, fill: '#fca5a5', weight: 700 });
+    o.seg1 = [560, 660, 760].map(x => node(x, C.thr, 'MK'));
+    o.seg1T = T(o.Cg, 660, 465, 'attacker can derive these', { size: 15, fill: '#fca5a5', weight: 600 });
+    o.dhn = G(o.Cg, 880, 400); E('circle', { r: 34, fill: C.enc, 'fill-opacity': .18, stroke: C.enc, 'stroke-width': 3, filter: 'url(#glowS)' }, o.dhn); T(o.dhn, 0, 6, 'DH', { size: 18, fill: '#86efac', weight: 800 });
+    o.dhnT = T(o.Cg, 880, 320, 'new ratchet key pair', { size: 15, fill: '#86efac', weight: 700 }); o.dhnT2 = T(o.Cg, 880, 342, 'generated after the compromise', { size: 13, fill: C.mut });
+    o.seg2 = [990, 1100, 1210, 1320, 1430].map(x => node(x, C.enc, 'MK'));
+    o.seg2T = T(o.Cg, 1210, 465, 'healed: attacker locked out', { size: 15, fill: '#86efac', weight: 600 });
+    o.cAtt = attacker(o.Cg, 600, 640, .85, 'attacker');
+    o.cBack = Pth(o.Cg, 'M560 560 C470 520 330 520 245 430', C.thr, { sw: 2.5, dash: '7 6', arrow: 'thr' }); o.cBackX = cross(o.Cg, 400, 520, C.thr, .9);
+    o.cFwd = Pth(o.Cg, 'M650 560 C780 540 900 520 990 450', C.thr, { sw: 2.5, dash: '7 6', arrow: 'thr' }); o.cFwdX = cross(o.Cg, 860, 520, C.thr, .9);
+    o.sum = G(o.Cg, 800, 790);
+    R(o.sum, -660, -50, 640, 100, { rx: 18, fill: '#06170e', stroke: C.enc, sw: 2 }); T(o.sum, -340, -8, 'FORWARD SECRECY', { size: 17, fill: '#86efac', weight: 800, ls: 2 }); T(o.sum, -340, 22, 'past messages stay safe', { size: 16, fill: C.txt });
+    R(o.sum, 20, -50, 640, 100, { rx: 18, fill: '#06170e', stroke: C.enc, sw: 2 }); T(o.sum, 340, -8, 'POST-COMPROMISE SECURITY', { size: 17, fill: '#86efac', weight: 800, ls: 2 }); T(o.sum, 340, 22, 'the future recovers after the attacker loses access', { size: 16, fill: C.txt });
+    return o;
+  },
+  update(o, t) {
+    // ---- Phase A (0 → 24.5) ----
+    op(o.A, win(t, 0, 24.8, .6));
+    o.cks.forEach((c, i) => { const a = i === 0 ? .6 : 3 + (i - 1) * 4 + .6; op(c, P(t, a, .5)); setText(c.v, hx('CK' + i, 4)); op(c.v, P(t, a + .3, .5)); glowTok(c, i === 4 ? win(t, 19.5, 24.5, .4) : 0); attr(c.r, 'stroke', i === 4 && t > 19.5 ? C.thr : C.priv); });
+    o.arr.forEach((a, i) => { const s = 3 + i * 4; op(a, P(t, s + .3, .4)); op(a.lab, P(t, s + .3, .4)); });
+    o.mks.forEach((m, i) => {
+      const s = 3 + i * 4; op(m.g, P(t, s, .4)); drawOn(m.dl, P(t, s, .6));
+      op(m.mk, P(t, s + .4, .4) * (1 - .75 * P(t, s + 3, .6))); setText(m.v, hx('MK' + i, 4)); op(m.v, P(t, s + .6, .4) * (1 - .75 * P(t, s + 3, .6)));
+      attr(m.mk.r, 'stroke-dasharray', t > s + 3.2 ? '4 4' : 'none');
+      const ep = P(t, s + 1.2, 1); pos(m.env, (170 + 315 * i + 157.5), lerp(560, 500, ep)); op(m.env, ep);
+      op(m.del, P(t, s + 3, .5));
+    });
+    op(o.fsAtt, P(t, 19.5, .6)); drawOn(o.fsBack, P(t, 20, 1.6)); op(o.fsX, P(t, 21.6, .4)); op(o.fsT, P(t, 21.8, .6)); op(o.fsT2, P(t, 22.6, .6));
+    // ---- Phase B (25 → 44.8) ----
+    op(o.B, win(t, 25, 44.8, .6));
+    o.rks.forEach((r, i) => op(r, P(t, i === 0 ? 25.6 : 27 + (i - 1) * 5.5 + 3.4, .5))); op(o.rkLab, P(t, 25.8, .5));
+    o.dh.forEach((d, j) => {
+      const s = 27 + j * 5.5, ep = P(t, s, 2);
+      const x = d.dir > 0 ? lerp(170, 1430, ep) : lerp(1430, 170, ep);
+      pos(d.env, x, 640); op(d.env, win(t, s, s + 2.3, .3));
+      op(d.dhb, P(t, s + 2, .4)); hl(d.dhb, win(t, s + 2, s + 3.5, .3)); op(d.up, P(t, s + 2.4, .4));
+      op(d.a1, P(t, s + 2.8, .4)); op(d.kdf, P(t, s + 2.8, .4));
+      op(d.upc, P(t, s + 3.6, .4)); op(d.ck, P(t, s + 3.8, .4)); op(d.ckL, P(t, s + 4, .4));
+    });
+    op(o.bNote, P(t, 41, .6));
+    // ---- Phase C (45 → 66) ----
+    op(o.Cg, P(t, 45, .6)); op(o.base, P(t, 45, .6));
+    o.seg0.forEach((n, i) => op(n, P(t, 45.4 + i * .3, .4))); op(o.seg0T, P(t, 46, .4)); op(o.seg0T2, P(t, 46.2, .4));
+    op(o.bolt, P(t, 47, .3)); pos(o.bolt, 450, 400, 1 + .3 * win(t, 47, 47.8, .2)); op(o.boltT, P(t, 47.2, .4)); op(o.cAtt, P(t, 47, .5));
+    o.seg1.forEach((n, i) => op(n, P(t, 49.6 + i * .6, .4))); op(o.seg1T, P(t, 50, .4));
+    drawOn(o.cBack, P(t, 51.5, 1)); op(o.cBackX, P(t, 52.4, .3));
+    op(o.dhn, P(t, 53.6, .5)); pos(o.dhn, 880, 400, 1 + .25 * win(t, 53.6, 54.6, .3)); op(o.dhnT, P(t, 53.8, .5)); op(o.dhnT2, P(t, 54.1, .5));
+    o.seg2.forEach((n, i) => op(n, P(t, 55 + i * .35, .4))); op(o.seg2T, P(t, 56.4, .4));
+    drawOn(o.cFwd, P(t, 57, 1)); op(o.cFwdX, P(t, 58, .3));
+    op(o.sum, P(t, 60, .8));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 11: Group chats (Sender Keys)
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Groups', title: 'Group chats: how is it different?', sub: 'Sender Keys: encrypt once, let the server fan out', dur: 40,
+  captions: [
+    [0, 'Alice now writes to a group: Bob, Charlie and David. Encrypting the whole message separately for every member would be wasteful.'],
+    [3, 'Instead, Alice creates a <b style="color:#86efac">Sender Key</b>: a random chain key plus a signing key pair, used for her messages in this group.'],
+    [6, 'She distributes it once to each member, <i>through the existing pairwise end-to-end sessions</i>, so the server can\'t read the Sender Key either.'],
+    [15, 'Now each group message is encrypted <b>once</b> with a key derived from her sender chain, and signed.'],
+    [19, 'The server copies the single ciphertext to every member. That is <b>server-side fan-out</b>.'],
+    [24, 'Each member derives the same message key from Alice\'s sender chain and decrypts.'],
+    [28, 'The sender chain also ratchets forward per message. When someone leaves the group, everyone\'s Sender Keys are replaced.']
+  ],
+  steps: [
+    [3, 'What is a Sender Key?', '<p><span class="b doc">Documented</span> Per WhatsApp\'s whitepaper: the sender generates a random 32-byte <b>Chain Key</b> and a random Curve25519 <b>Signature Key</b> pair. Together they form the Sender Key, which is sent to each group member device in a "Sender Key distribution message", encrypted over the pairwise Signal sessions.</p>'],
+    [15, 'Encrypting a group message', '<p>For each message, the sender derives a Message Key from the Chain Key (HMAC-SHA256), updates the Chain Key, encrypts with AES-256-CBC, and signs the ciphertext with the Signature Key. The server then delivers that single ciphertext to all members.</p><p>Efficient: one encryption and one upload, regardless of group size.</p>'],
+    [28, 'Trade-offs', '<ul><li><b>Forward secrecy</b>: yes, the sender chain only ratchets forward.</li><li><b>Post-compromise security</b>: weaker. Sender Keys have no per-message DH ratchet, so a stolen sender chain key stays useful until the Sender Key is rotated.</li><li><b>Membership change</b>: when a member leaves, all members generate new Sender Keys, so the departed member can\'t read future messages.</li></ul>']
+  ],
+  tech: `<h3>Sender Keys flow</h3>
+<ol><li>Generate Sender Key = (Chain Key, Signature key pair)</li><li>Send it to each member device over its 1:1 Signal session</li><li>Per message: MK = HMAC(CK, 0x01), CK ← HMAC(CK, 0x02); AES-256-CBC; sign</li><li>Upload one ciphertext; server fans out to members</li></ol>
+<p><span class="b doc">Documented</span> This matches the "Group Messages" section of WhatsApp's whitepaper (server-side fan-out with Sender Keys; pairwise sessions for distribution).</p>
+<h3>Multi-device</h3>
+<p>Every member <i>device</i> (phone, linked desktop…) receives the Sender Key separately, because each device has its own identity and sessions.</p>
+<div class="note">Exact rotation triggers beyond membership changes, and any group-size thresholds, are implementation details not fully specified publicly.</div>`,
+  math: `<h3>Cost comparison</h3>
+<div class="f">Pairwise (client fan-out): N encryptions + N uploads per message
+Sender Keys:               1 encryption  + 1 upload   per message
+                           (+ N small key distributions, once)</div>
+<h3>Sender chain</h3>
+<div class="f">MKₙ   = HMAC-SHA256(CKₙ, 0x01)
+CKₙ₊₁ = HMAC-SHA256(CKₙ, 0x02)
+C     = AES-256-CBC(MKₙ-derived keys, m)
+σ     = Sign(sigPriv_Alice, C)</div>
+<p>Members verify <code>σ</code> with Alice's signature public key, so one member can't forge messages "from Alice" even though all members share her chain key.</p>`,
+  build(g) {
+    const o = {};
+    o.al = avatar(g, 230, 450, C.alice, 'A', 'ALICE', 1.2);
+    o.srv = server(g, 800, 450, .5, ''); o.srvT = T(g, 800, 545, 'server fan-out', { size: 15, fill: C.srv, weight: 650 });
+    const mem = [['B', 'BOB', 210, C.bob], ['C', 'CHARLIE', 450, '#ec4899'], ['D', 'DAVID', 690, '#f97316']];
+    o.mem = mem.map(m => { const av = avatar(g, 1380, m[2], m[3], m[0], m[1]); av.y = m[2]; av.badge = tok(g, 1520, m[2], 'SK_A', C.enc, { w: 84, h: 30, size: 13 }); av.ok = check(g, 1300, m[2] - 38, C.enc, .7); return av; });
+    o.lines = mem.map(m => Pth(g, `M860 450 C1050 450 1150 ${m[2]} 1330 ${m[2]}`, C.dim, { sw: 2.5, dash: '6 8' }));
+    o.l0 = Pth(g, 'M285 450 H740', C.dim, { sw: 2.5, dash: '6 8' });
+    o.sk = G(g, 230, 260); R(o.sk, -120, -44, 240, 88, { rx: 16, fill: '#06170e', stroke: C.enc, sw: 2, glow: true });
+    T(o.sk, 0, -12, 'SENDER KEY', { size: 15, fill: '#86efac', weight: 800, ls: 2 }); T(o.sk, 0, 16, 'chain key + signing key', { size: 14, fill: C.txt });
+    o.bu = burst(g, 230, 260, C.enc);
+    o.dist = mem.map(m => packet(g, 0, 0, ['🔒 SK_A'], C.pub, { w: 110, size: 14 }));
+    o.distT = T(g, 800, 330, 'sent over each 1:1 E2E session', { size: 15, fill: '#a5f3fc', weight: 600 });
+    o.gm = packet(g, 0, 0, ['1 ciphertext', '+ signature'], C.enc, { w: 160, size: 14, glow: true });
+    o.copies = mem.map(() => packet(g, 0, 0, ['ciphertext'], C.enc, { w: 120, size: 13 }));
+    o.cmp = G(g, 560, 760); R(o.cmp, -360, -60, 720, 120, { rx: 16, fill: '#07101f', stroke: C.dim, sw: 1.5 });
+    T(o.cmp, -330, -18, 'Pairwise:     3 encryptions · 3 uploads', { size: 17, mono: true, anchor: 'start', fill: C.mut });
+    T(o.cmp, -330, 22, 'Sender Keys:  1 encryption  · 1 upload', { size: 17, mono: true, anchor: 'start', fill: '#86efac', weight: 700 });
+    o.rot = T(g, 800, 870, 'Member leaves → all Sender Keys are rotated · sender chain ratchets forward each message', { size: 16, fill: C.mut });
+    return o;
+  },
+  update(o, t) {
+    op(o.al, P(t, 0, .6)); op(o.srv, P(t, .3, .6)); op(o.srvT, P(t, .4, .6)); blink(o.srv.leds, t);
+    o.mem.forEach((m, i) => op(m, P(t, .5 + i * .2, .6))); o.lines.forEach(l => { op(l, P(t, 1, .6)); flow(l, t); }); op(o.l0, P(t, 1, .6)); flow(o.l0, t);
+    op(o.sk, P(t, 3.2, .6)); burstU(o.bu, L(t, 3.2, 1.2));
+    o.dist.forEach((d, i) => {
+      const s = 6 + i * 2.2, p = P(t, s, 3); let x, y;
+      if (p < .45) { x = lerp(230, 800, p / .45); y = lerp(300, 450, p / .45); } else { const q = (p - .45) / .55; x = lerp(800, 1330, q); y = lerp(450, o.mem[i].y, q); }
+      pos(d, x, y); op(d, win(t, s, s + 3.1, .3));
+      op(o.mem[i].badge, P(t, s + 3, .4));
+    });
+    op(o.distT, win(t, 6, 14.5, .5));
+    // Single group message
+    const gp = P(t, 15.4, 3); pos(o.gm, lerp(230, 800, gp), lerp(340, 450, gp)); op(o.gm, win(t, 15.2, 19.4, .3));
+    o.copies.forEach((c, i) => {
+      const cp = P(t, 19.2, 3.4), y = o.mem[i].y;
+      pos(c, lerp(800, 1300, cp), lerp(450, y, ease(cp))); op(c, win(t, 19.2, 23, .3));
+      op(o.mem[i].ok, P(t, 24 + i * .4, .4));
+    });
+    op(o.cmp, P(t, 25.5, .7)); op(o.rot, P(t, 29, .7));
+  }
+});
+
+/* ---------------------------------------------------------------------
+   SCENE 12: Recap
+   --------------------------------------------------------------------- */
+SCENES.push({
+  short: 'Recap', title: 'The whole journey', sub: 'One message, start to finish', dur: 48,
+  captions: [
+    [0, 'The whole journey in one sweep. Alice types…'],
+    [3, '…her phone uses its local session state to derive a one-time message key, and encrypts.'],
+    [10, 'Only ciphertext crosses the internet and WhatsApp\'s servers.'],
+    [16, 'Bob\'s phone derives the same message key, verifies, decrypts, and the original message appears.'],
+    [26, 'Your message travels through the internet. Your encryption keys stay under the control of your devices.'],
+    [36, 'And a final caveat: end-to-end encryption is strong, but it doesn\'t protect against every threat.']
+  ],
+  steps: [
+    [0, 'The full pipeline', `<div class="f pre">Alice: session state → CK → MK = HMAC(CK,1)
+       → AES-256-CBC + HMAC → ciphertext
+Server: route / queue ciphertext (no keys)
+Bob:   session state → CK → same MK
+       → verify MAC → decrypt → plaintext</div><p>Before all of this, once per session: key pairs (Scene 2–4), prekey bundle (5), X3DH handshake (6).</p>`],
+    [36, 'What E2EE doesn\'t cover', '<ul><li><b>Compromised phone</b>: malware on an endpoint sees plaintext before encryption or after decryption.</li><li><b>Malicious recipient</b>: Bob can screenshot or forward anything.</li><li><b>Notifications</b>: message previews on a lock screen or a paired device can expose content.</li><li><b>Backups</b>: cloud backups are only end-to-end encrypted if that option is enabled.</li><li><b>Metadata</b>: who, when, how often is not hidden by message encryption.</li><li><b>Key verification</b>: without verifying security codes, a sophisticated server-side key substitution is detectable only via mechanisms like key transparency.</li></ul>']
+  ],
+  tech: `<h3>Key glossary</h3>
+<table class="t"><tr><th>Key</th><th>Type</th><th>Lifetime</th></tr>
+<tr><td>Identity key (IK)</td><td>Curve25519 pair</td><td>Long-term</td></tr>
+<tr><td>Signed prekey (SPK)</td><td>Curve25519 pair</td><td>Medium-term</td></tr>
+<tr><td>One-time prekey (OPK)</td><td>Curve25519 pair</td><td>Single use</td></tr>
+<tr><td>Ephemeral key (EK)</td><td>Curve25519 pair</td><td>One handshake</td></tr>
+<tr><td>Ratchet keys</td><td>Curve25519 pair</td><td>One conversation turn</td></tr>
+<tr><td>Root key (RK)</td><td>32-byte symmetric</td><td>Until next DH ratchet</td></tr>
+<tr><td>Chain key (CK)</td><td>32-byte symmetric</td><td>One message step</td></tr>
+<tr><td>Message key (MK)</td><td>→ 80 bytes</td><td>One message</td></tr></table>
+<h3>Sources</h3>
+<ul><li>WhatsApp Encryption Overview (technical whitepaper): <a href="https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf" target="_blank" rel="noopener">whatsapp.com/security</a></li>
+<li>Signal: X3DH, PQXDH, Double Ratchet, XEdDSA specifications: <a href="https://signal.org/docs/" target="_blank" rel="noopener">signal.org/docs</a></li>
+<li>RFC 7748 (X25519), RFC 5869 (HKDF), RFC 2104 (HMAC)</li></ul>
+<div class="note">Protocol details evolve. This visualizer distinguishes what WhatsApp documents, what is general Signal Protocol, and what is not public.</div>`,
+  math: `<h3>The whole thing in seven lines</h3>
+<div class="f">A = a·G                                  (key pairs)
+SK = HKDF(F ‖ DH1 ‖ DH2 ‖ DH3 ‖ DH4)     (X3DH)
+(RK, CK) = split(SK)
+(RK′, CK) = KDF_RK(RK, DH(ratchet))      (DH ratchet)
+MK = HMAC(CK, 1);  CK = HMAC(CK, 2)       (chain ratchet)
+C = AES-256-CBC(MK), tag = HMAC(MK, AD‖hdr‖C)
+m = Decrypt(MK, C)  iff tag verifies      (Bob)</div>`,
+  build(g) {
+    const o = {};
+    const nodes = [['Alice types', C.alice, 'msg'], ['Session state', C.alice, 'state'], ['Message key', C.priv, 'key'], ['Encrypt', C.enc, 'lock'], ['Ciphertext', C.enc, 'ct'],
+      ['WhatsApp server', C.srv, 'srv'], ['Bob\'s phone', C.bob, 'state'], ['Decrypt', C.enc, 'unlock'], ['Original message', C.bob, 'msg']];
+    o.pts = nodes.map((n, i) => [130 + i * 167.5, i % 2 ? 420 : 300]);
+    o.path = Pth(g, 'M' + o.pts.map(p => p.join(' ')).join(' L'), C.dim, { sw: 3 });
+    o.pathLit = Pth(g, 'M' + o.pts.map(p => p.join(' ')).join(' L'), C.enc, { sw: 4, glow: true });
+    o.nodes = nodes.map((n, i) => {
+      const [x, y] = o.pts[i], ng = G(g, x, y);
+      const c = E('circle', { r: 46, fill: '#081122', stroke: n[1], 'stroke-width': 3 }, ng);
+      const ic = G(ng);
+      if (n[2] === 'key') keyIcon(ic, 0, 0, C.priv, null, { s: .8 });
+      else if (n[2] === 'lock') padlock(ic, 0, -6, C.enc, .7);
+      else if (n[2] === 'unlock') { const pl = padlock(ic, 0, -6, C.enc, .7); lockOpen(pl, 1); }
+      else if (n[2] === 'srv') { [-14, 0, 14].forEach(yy => E('rect', { x: -20, y: yy - 5, width: 40, height: 10, rx: 3, fill: C.srv }, ic)); }
+      else if (n[2] === 'ct') T(ic, 0, 7, '9f3a', { size: 18, fill: C.enc, mono: true, weight: 700 });
+      else if (n[2] === 'state') [[-12, -10], [12, -10], [0, 12]].forEach(p => E('circle', { cx: p[0], cy: p[1], r: 8, fill: 'none', stroke: n[1], 'stroke-width': 3 }, ic));
+      else { E('rect', { x: -22, y: -14, width: 44, height: 28, rx: 8, fill: n[1] }, ic); }
+      const lab = T(ng, 0, i % 2 ? 78 : -64, n[0], { size: 16, fill: n[1], weight: 700 });
+      return { g: ng, c };
+    });
+    o.dot = G(g); E('circle', { r: 14, fill: '#fff', filter: 'url(#glow)' }, o.dot); o.dotC = E('circle', { r: 10, fill: C.txt }, o.dot);
+    o.bub = packet(g, 0, 0, ['Hey Bob, let\'s meet…'], '#e2e8f0', { w: 220, size: 14, mono: false });
+    o.line1 = T(g, 800, 600, 'Your message travels through the internet.', { size: 36, weight: 700 });
+    o.line2 = T(g, 800, 656, 'Your encryption keys stay under the control of your devices.', { size: 30, weight: 650, fill: '#86efac' });
+    o.cav = G(g, 800, 790); R(o.cav, -640, -64, 1280, 128, { rx: 18, fill: '#140709', stroke: C.thr, sw: 1.5 });
+    T(o.cav, -610, -26, '⚠  E2EE protects message content in transit and on the messaging infrastructure. It does not protect against every threat:', { size: 15.5, fill: '#fecaca', anchor: 'start', weight: 600 });
+    const items = ['compromised phone', 'malicious recipient', 'exposed notifications', 'unencrypted backups', 'metadata'];
+    items.forEach((s, i) => { const ig = G(o.cav, -610 + i * 250, 22); E('circle', { cx: 6, cy: -5, r: 5, fill: C.thr }, ig); T(ig, 20, 0, s, { size: 16, anchor: 'start', fill: C.txt }); });
+    o.end = T(g, 800, 885, 'Thanks for watching · press Restart to watch again, or explore any scene from the timeline', { size: 15, fill: C.mut });
+    return o;
+  },
+  update(o, t) {
+    op(o.path, P(t, 0, .8));
+    const p = L(t, 1.5, 22), seg = p * (o.pts.length - 1), idx = Math.min(o.pts.length - 1, Math.floor(seg + 1e-6));
+    const [x, y] = along(o.pts, p); pos(o.dot, x, y); op(o.dot, win(t, 1.5, 25, .5));
+    attr(o.dotC, 'fill', (seg >= 3 && seg < 7) ? C.enc : C.txt);
+    drawOn(o.pathLit, p);
+    o.nodes.forEach((n, i) => { op(n, P(t, .3 + i * .15, .5)); const lit = seg >= i - .02; attr(n.c, 'fill', lit ? '#0d2033' : '#081122'); attr(n.c, 'filter', lit && Math.abs(seg - i) < .5 ? 'url(#glow)' : 'none'); });
+    const showBub = seg < 3 || seg > 7.2;
+    pos(o.bub, x, y + (idx % 2 ? 110 : -120)); op(o.bub, win(t, 1.5, 25, .5) * (showBub ? 1 : 0));
+    op(o.line1, P(t, 26, 1)); op(o.line2, P(t, 28, 1));
+    op(o.cav, P(t, 36, .8)); op(o.end, P(t, 42, .8));
+  }
+});
+</script>
+<script>
+/* =====================================================================
+   5. ENGINE: clock, playback, transitions
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const svg = $('svg'), layer = $('layer');
+initDefs(svg);
+
+const S = { i: 0, t: 0, playing: false, speed: 1, started: false, built: -1, o: null, tab: 'tech', last: performance.now(), cap: -1, step: -1 };
+const TOTAL = SCENES.reduce((s, sc) => s + sc.dur, 0);
+const OFFS = SCENES.map((_, i) => SCENES.slice(0, i).reduce((s, sc) => s + sc.dur, 0));
+const fmt = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+
+/** (Re)build the SVG content of scene i */
+function build(i) {
+  layer.textContent = '';
+  const root = G(layer);
+  S.o = SCENES[i].build(root) || {}; S.o.__root = root; S.built = i; S.cap = -1; S.step = -1;
+  const sc = SCENES[i];
+  $('sceneNum').textContent = `SCENE ${String(i + 1).padStart(2, '0')} / ${SCENES.length}`;
+  $('sceneTitle').textContent = sc.title; $('sceneSub').textContent = sc.sub;
+  document.title = `${String(i + 1).padStart(2, '0')} · ${sc.title}: E2EE Journey`;
+  renderPanel();
+}
+/** Jump to scene i at time t */
+function go(i, t = 0) {
+  S.i = clamp(i, 0, SCENES.length - 1) | 0; S.t = clamp(t, 0, SCENES[S.i].dur);
+  if (!S.started) hideIntro();
+}
+function setPlaying(v) {
+  S.playing = v;
+  $('playLbl').textContent = v ? 'Pause' : 'Play';
+  $('playIcon').innerHTML = v ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4.5v15l13-7.5z"/>';
+}
+function hideIntro() { S.started = true; $('intro').classList.add('hide'); }
+
+/** Render the current frame: scene update + transitions + UI sync */
+function render() {
+  if (S.built !== S.i) build(S.i);
+  const sc = SCENES[S.i], t = S.t;
+  try { sc.update(S.o, t); } catch (e) { reportError(e); }
+  // Cinematic transition: fade + gentle zoom in at scene start, fade out at scene end
+  const fi = P(t, 0, .8), fo = S.i < SCENES.length - 1 ? 1 - P(t, sc.dur - .6, .6) : 1;
+  const s = 1.035 - .035 * fi;
+  pos(S.o.__root, 800 * (1 - s), 450 * (1 - s), s); op(S.o.__root, Math.min(fi, fo));
+  syncUI();
+}
+
+/* =====================================================================
+   6. UI: captions, explain button, timeline, panel
+   ===================================================================== */
+function syncUI() {
+  const sc = SCENES[S.i], t = S.t;
+  // Caption: latest caption whose start ≤ t (cross-faded)
+  let ci = 0; sc.captions.forEach((c, k) => { if (c[0] <= t) ci = k; });
+  if (ci !== S.cap && S.started) {
+    S.cap = ci; const el = $('caption'); el.classList.add('fade');
+    clearTimeout(el._tm); el._tm = setTimeout(() => { el.innerHTML = sc.captions[ci][1]; el.classList.remove('fade'); }, 180);
+  }
+  // Explain button label: latest step whose start ≤ t
+  let si = 0; sc.steps.forEach((s, k) => { if (s[0] <= t) si = k; });
+  if (si !== S.step) { S.step = si; $('explainLbl').textContent = 'Explain: ' + sc.steps[si][1]; }
+  // Timeline
+  SEGS.forEach((sg, k) => {
+    sg.classList.toggle('on', k === S.i); sg.classList.toggle('done', k < S.i);
+    sg.firstChild.style.width = k === S.i ? (t / sc.dur * 100).toFixed(2) + '%' : '';
+  });
+  $('time').textContent = `${fmt(OFFS[S.i] + t)} / ${fmt(TOTAL)}  ·  scene ${fmt(t)} / ${fmt(sc.dur)}`;
+}
+
+/* Timeline segments: width proportional to duration; click anywhere to seek within that scene */
+const SEGS = SCENES.map((sc, k) => {
+  const b = document.createElement('button'); b.className = 'seg'; b.style.flex = sc.dur + ' 1 0';
+  b.title = `Scene ${k + 1}: ${sc.title}`; b.setAttribute('aria-label', b.title);
+  b.innerHTML = `<span class="fill"></span><span class="lbl"><b>${String(k + 1).padStart(2, '0')}</b><span class="t">${sc.short}</span></span>`;
+  b.addEventListener('click', e => { const r = b.getBoundingClientRect(); const f = e.clientX ? clamp((e.clientX - r.left) / r.width) : 0; go(k, f < .04 ? 0 : f * sc.dur); });
+  $('timeline').appendChild(b); return b;
+});
+
+/* Side panel */
+function renderPanel() {
+  const sc = SCENES[S.i], body = $('panelBody');
+  document.querySelectorAll('.tab').forEach(tb => tb.classList.toggle('on', tb.dataset.tab === S.tab));
+  if (S.tab === 'tech') body.innerHTML = sc.tech;
+  else if (S.tab === 'math') body.innerHTML = sc.math;
+  else body.innerHTML = labHTML();
+}
+function labHTML() {
+  const H = LAB.hx, row = (k, label, cls = '') => H[k] ? `<tr><td>${label}</td><td class="hex ${cls}">${toHex(H[k])}</td></tr>` : '';
+  return `<h3>Live crypto lab</h3>
+<p>${LAB.status}</p>
+<p>Fresh random keys are generated every time the page loads, using real primitives (<code>X25519</code>, <code>HKDF-SHA256</code>, <code>HMAC-SHA256</code>, <code>AES-256-CBC</code>) arranged the way WhatsApp's whitepaper and the Signal specs describe.</p>
+<div class="note">Simplified demo: no network, no signatures, illustrative HKDF info strings and header encoding. It shows <i>real</i> math, not WhatsApp's exact wire format.</div>
+<h3>Public keys (32 bytes)</h3><table class="t">${row('IKA', '<span class="kp">IK_A</span>')}${row('EKA', '<span class="kp">EK_A</span>')}${row('IKB', '<span class="kp">IK_B</span>')}${row('SPKB', '<span class="kp">SPK_B</span>')}${row('OPKB', '<span class="kp">OPK_B</span>')}</table>
+<h3>X3DH: Alice vs Bob</h3><table class="t">${[1, 2, 3, 4].map(i => row('DHa' + i, 'DH' + i + ' (A)') + row('DHb' + i, 'DH' + i + ' (B)')).join('')}</table>
+<p>Shared secret match: ${LAB.ready ? (LAB.match ? '<span class="ok">✓ identical</span>' : '<span class="bad">✗ mismatch</span>') : '…'} ${LAB.x25519 ? '' : '<span class="b und">placeholder DH</span>'}</p>
+<h3>Root &amp; chain keys</h3><table class="t">${row('RK', '<span class="kv">RK</span>')}${[0, 1, 2, 3, 4].map(i => row('CK' + i, '<span class="kv">CK' + i + '</span>')).join('')}</table>
+<h3>Message keys</h3><table class="t">${[0, 1, 2, 3].map(i => row('MK' + i, '<span class="kv">MK' + (i + 1) + '</span>')).join('')}</table>
+<h3>Message 1 encryption</h3><table class="t">${row('AESK', 'aesKey')}${row('MACK', 'macKey')}${row('IV', 'IV')}${row('CT', '<span class="ke">ciphertext</span>')}${row('MAC', '<span class="ke">MAC (8 B)</span>')}</table>
+<p>Plaintext: <code>${MSG}</code> (${new TextEncoder().encode(MSG).length} bytes → ${H.CT ? H.CT.length : '…'} bytes ciphertext after PKCS#7 padding)</p>
+<p>Bob's MAC check: ${LAB.ready ? (LAB.macOk ? '<span class="ok">✓ valid</span>' : '<span class="bad">✗</span>') : '…'} · Decrypted: ${LAB.ready ? (LAB.roundtrip ? '<span class="ok">✓ "' + LAB.decrypted + '"</span>' : '<span class="bad">✗</span>') : '…'}</p>`;
+}
+function onLabReady() { if (S.tab === 'lab') renderPanel(); }
+
+/* Explain modal */
+let resumeAfter = false;
+function openExplain() {
+  const sc = SCENES[S.i]; let si = 0; sc.steps.forEach((s, k) => { if (s[0] <= S.t) si = k; });
+  resumeAfter = S.playing; setPlaying(false);
+  $('mKicker').textContent = `Scene ${S.i + 1} · ${sc.short} · explain this step`;
+  $('mTitle').textContent = sc.steps[si][1]; $('mBody').innerHTML = sc.steps[si][2];
+  $('modal').classList.add('open'); $('mResume').focus();
+}
+function closeExplain(resume) { $('modal').classList.remove('open'); if (resume) { hideIntro(); setPlaying(true); } }
+
+/* Controls */
+$('goBtn').onclick = () => { hideIntro(); go(0, 0); setPlaying(true); };
+$('playBtn').onclick = togglePlay;
+function togglePlay() {
+  if (!S.started) { hideIntro(); }
+  if (!S.playing && S.i === SCENES.length - 1 && S.t >= SCENES[S.i].dur) go(0, 0);   // replay from start after the end
+  setPlaying(!S.playing);
+}
+$('nextBtn').onclick = () => go(S.i + 1, 0);
+$('prevBtn').onclick = () => go(S.i - 1, 0);
+$('replayBtn').onclick = () => { go(S.i, 0); setPlaying(true); };
+$('restartBtn').onclick = () => { go(0, 0); setPlaying(true); };
+$('explainBtn').onclick = openExplain;
+$('mClose').onclick = () => closeExplain(false);
+$('mResume').onclick = () => closeExplain(true);
+$('modal').addEventListener('click', e => { if (e.target === $('modal')) closeExplain(false); });
+$('panelToggle').onclick = () => $('main').classList.toggle('nopanel');
+document.querySelectorAll('.tab').forEach(tb => tb.onclick = () => { S.tab = tb.dataset.tab; renderPanel(); });
+document.querySelectorAll('#speed button').forEach(b => b.onclick = () => {
+  S.speed = +b.dataset.s; document.querySelectorAll('#speed button').forEach(x => x.classList.toggle('on', x === b));
+});
+document.addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('input,textarea,select')) return;
+  if ($('modal').classList.contains('open')) { if (e.key === 'Escape') closeExplain(false); return; }
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowRight') go(S.i + 1, 0);
+  else if (e.key === 'ArrowLeft') go(S.i - 1, 0);
+  else if (e.key === 'r' || e.key === 'R') { go(S.i, 0); setPlaying(true); }
+  else if (e.key === 't' || e.key === 'T') $('main').classList.toggle('nopanel');
+});
+// Control buttons drop focus after a click, so Space always means play/pause (not "click the last button again")
+document.querySelectorAll('.controls button, .topbar button, #explainBtn').forEach(b => b.addEventListener('click', () => b.blur()));
+document.addEventListener('visibilitychange', () => { S.last = performance.now(); });
+
+/* =====================================================================
+   Ambient background particles (decorative; independent of scene clock)
+   ===================================================================== */
+const bg = $('bg'), bx = bg.getContext('2d'); let BW = 0, BH = 0; const PARTS = [];
+const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+function sizeBg() { const d = Math.min(2, window.devicePixelRatio || 1); BW = innerWidth; BH = innerHeight; bg.width = BW * d; bg.height = BH * d; bx.setTransform(d, 0, 0, d, 0, 0); }
+sizeBg(); addEventListener('resize', sizeBg);
+for (let i = 0; i < (reduced ? 25 : 70); i++) PARTS.push({ x: Math.random(), y: Math.random(), vx: (Math.random() - .5) * .00012, vy: (Math.random() - .5) * .00012, r: Math.random() * 1.4 + .3, c: [C.pub, C.enc, C.bob, C.alice][i % 4] });
+function drawBg(dt) {
+  bx.clearRect(0, 0, BW, BH);
+  for (const p of PARTS) { if (!reduced) { p.x = (p.x + p.vx * dt + 1) % 1; p.y = (p.y + p.vy * dt + 1) % 1; } }
+  bx.lineWidth = .6;
+  for (let i = 0; i < PARTS.length; i++) { const a = PARTS[i], ax = a.x * BW, ay = a.y * BH;
+    for (let j = i + 1; j < PARTS.length; j++) { const b = PARTS[j], d = Math.hypot(ax - b.x * BW, ay - b.y * BH); if (d < 130) { bx.strokeStyle = `rgba(56,189,248,${(.08 * (1 - d / 130)).toFixed(3)})`; bx.beginPath(); bx.moveTo(ax, ay); bx.lineTo(b.x * BW, b.y * BH); bx.stroke(); } }
+    bx.fillStyle = a.c; bx.globalAlpha = .5; bx.beginPath(); bx.arc(ax, ay, a.r, 0, 7); bx.fill(); bx.globalAlpha = 1; }
+}
+
+/* =====================================================================
+   Main loop: advance scene time by real time × speed while playing
+   ===================================================================== */
+function frame(now) {
+  const dt = Math.min(.05, (now - S.last) / 1000); S.last = now;
+  if (S.playing) {
+    S.t += dt * S.speed;
+    const d = SCENES[S.i].dur;
+    if (S.t >= d) {
+      if (S.i < SCENES.length - 1) { S.i++; S.t = 0; }     // auto-advance like a film
+      else { S.t = d; setPlaying(false); }
+    }
+  }
+  render(); drawBg(dt * 1000);
+  requestAnimationFrame(frame);
+}
+
+/* Error reporting (also surfaces errors to automated tests via data attribute) */
+function reportError(e) { console.error(e); const prev = document.body.dataset.err || ''; if (prev.length < 2000) document.body.dataset.err = prev + ' | ' + (e && e.message || e); }
+addEventListener('error', e => reportError(e.error || e.message));
+
+/* Deep links: #s=6&t=20 opens scene 6 at 20s, paused (handy for sharing a moment) */
+function fromHash() {
+  const m = location.hash.match(/s=(\d+)(?:&t=([\d.]+))?/);
+  if (m) { $('intro').style.transition = 'none'; go(+m[1] - 1, +(m[2] || 0)); setPlaying(false); }
+}
+/* Self-test: #selftest renders every scene at 0.25 s steps and records any exception */
+function selfTest() {
+  let frames = 0; const errs = [];
+  SCENES.forEach((sc, i) => { S.i = i; S.built = -1;
+    for (let t = 0; t <= sc.dur + 1e-9; t += .25) { S.t = t; try { if (S.built !== i) build(i); sc.update(S.o, t); frames++; } catch (e) { errs.push(`s${i + 1}@${t}: ${e.message}`); } } });
+  document.body.dataset.selftest = errs.length ? 'FAIL ' + errs.slice(0, 8).join(' ; ') : `OK ${frames} frames across ${SCENES.length} scenes`;
+  go(0, 0);
+}
+if (location.hash.includes('selftest')) selfTest(); else fromHash();
+addEventListener('hashchange', fromHash);
+runLab();
+render();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
