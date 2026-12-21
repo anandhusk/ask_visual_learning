@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASK Visual Learning</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #0b0f17; color: #e6edf3;
+  }
+  main { width: min(640px, 90vw); padding: 48px 0; }
+  h1 { font-size: 1.8rem; margin: 0 0 8px; }
+  p.lead { color: #8b98a9; margin: 0 0 32px; }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  a {
+    display: block; padding: 18px 20px; border-radius: 10px; text-decoration: none; color: inherit;
+    background: #121826; border: 1px solid #1f2937; transition: border-color .15s, transform .15s;
+  }
+  a:hover, a:focus-visible { border-color: #38bdf8; transform: translateY(-1px); outline: none; }
+  a strong { display: block; font-size: 1.05rem; margin-bottom: 4px; }
+  a span { color: #8b98a9; font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ASK Visual Learning</h1>
+  <p class="lead">Interactive visual explainers.</p>
+  <ul>
+    <li><a href="whatsapp_encryption_visualizer.html"><strong>E2EE Message Journey</strong><span>How an end-to-end encrypted message travels.</span></a></li>
+    <li><a href="muse/network_packet_journey_v2.html"><strong>The Journey of a Network Packet</strong><span>Version 2 of the packet documentary.</span></a></li>
+    <li><a href="claude/network_packet_journey.html"><strong>Network Packet Journey</strong><span>The original packet documentary.</span></a></li>
+  </ul>
+</main>
+</body>
+</html>

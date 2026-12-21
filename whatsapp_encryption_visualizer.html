@@ -202,7 +202,14 @@ table.t th{color:var(--muted);font-weight:600}
   .caption .txt{font-size:14px;line-height:1.35}
   .explainBtn{height:32px}
 }
-@media (prefers-reduced-motion:reduce){ .intro{transition:none} }
+/* music toggle: animated equaliser */
+.eq{display:inline-flex;align-items:flex-end;gap:2px;width:16px;height:14px}
+.eq i{display:block;width:3px;height:30%;background:var(--enc);border-radius:1px}
+#musicBtn.on .eq i{animation:eqb .9s ease-in-out infinite alternate}
+#musicBtn.on .eq i:nth-child(2){animation-delay:-.3s}#musicBtn.on .eq i:nth-child(3){animation-delay:-.6s}#musicBtn.on .eq i:nth-child(4){animation-delay:-.15s}
+#musicBtn:not(.on) .eq i{background:#475569}
+@keyframes eqb{from{height:20%}to{height:100%}}
+@media (prefers-reduced-motion:reduce){ .intro{transition:none} #musicBtn.on .eq i{animation:none;height:70%} }
 </style>
 </head>
 <body>
@@ -215,6 +222,7 @@ table.t th{color:var(--muted);font-weight:600}
       <h1 id="sceneTitle">—</h1>
       <p id="sceneSub"></p>
     </div>
+    <button class="btn" id="musicBtn" title="Music on/off (M)" aria-pressed="true"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="bl" id="musicLbl">Music on</span></button>
     <button class="btn" id="panelToggle" title="Show/hide technical panel (T)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span class="bl">Panel</span></button>
   </header>
 
@@ -233,7 +241,7 @@ table.t th{color:var(--muted);font-weight:600}
             <span><i style="background:var(--pub)"></i>Public key</span><span><i style="background:var(--priv)"></i>Private / secret key</span>
             <span><i style="background:var(--enc)"></i>Encrypted data</span><span><i style="background:var(--srv)"></i>Server</span><span><i style="background:var(--thr)"></i>Threat</span>
           </div>
-          <div class="meta">12 scenes · about 10 minutes · Space = play/pause · ← → = scenes · R = replay<br>Independent educational visualization. Not affiliated with WhatsApp or Meta.</div>
+          <div class="meta">12 scenes · about 10 minutes · Space = play/pause · ← → = scenes · R = replay · M = music<br>Independent educational visualization. Not affiliated with WhatsApp or Meta.</div>
         </div>
       </div>
       </div>
@@ -1954,6 +1962,75 @@ m = Decrypt(MK, C)  iff tag verifies      (Bob)</div>`,
 </script>
 <script>
 /* =====================================================================
+   4b. SOUNDTRACK: generated live with the Web Audio API (no audio files)
+   Dark cyber loop in D minor, 96 BPM: Dm · Bb · Gm · A (the A major chord
+   gives a tense "cipher" lift). Pulsing filtered bass, slow echoing arpeggio,
+   deep detuned pad, soft drums and "key blips". Ducks while paused.
+   Audio only starts after a click/keypress (browser autoplay rules).
+   ===================================================================== */
+var MUSIC = (() => {
+  let ctx = null, master, duck, delay, noise, timer = null, step = 0, nextT = 0, on = true;
+  try { on = localStorage.getItem('e2ee.music') !== '0'; } catch (e) {}
+  const BPM = 96, SIX = 60 / BPM / 4, VOL = .5;
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+  const CH = [[62, 65, 69], [58, 62, 65], [55, 58, 62], [57, 61, 64]];   // Dm, Bb, Gm, A
+  const ROOT = [50, 46, 43, 45];
+  const ARP = [0, 1, 2, 1, 0, 2, 1, 2];                                    // arpeggio pattern (8 steps)
+  function init() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain(); master.gain.value = 0; duck = ctx.createGain();
+    const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -18; comp.ratio.value = 4;
+    master.connect(duck); duck.connect(comp); comp.connect(ctx.destination);
+    delay = ctx.createDelay(1.5); delay.delayTime.value = SIX * 3;
+    const fb = ctx.createGain(); fb.gain.value = .45; const dl = ctx.createBiquadFilter(); dl.type = 'lowpass'; dl.frequency.value = 2000;
+    delay.connect(dl); dl.connect(fb); fb.connect(delay); dl.connect(master);
+    noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  function voice(type, freq, t, dur, gain, cut, o = {}) {
+    const osc = ctx.createOscillator(); osc.type = type; osc.frequency.value = freq; if (o.detune) osc.detune.value = o.detune;
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(cut, t); f.Q.value = o.q || 1;
+    if (o.sweep) f.frequency.exponentialRampToValueAtTime(o.sweep, t + (o.sweepT || .18));
+    const g = ctx.createGain(), att = o.att || .005; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + att); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    osc.connect(f); f.connect(g); g.connect(master); if (o.echo) g.connect(delay);
+    osc.start(t); osc.stop(t + dur + .05);
+  }
+  function hit(t, dur, gain, type, freq, echo) {
+    const src = ctx.createBufferSource(); src.buffer = noise; const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = ctx.createGain(); g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(master); if (echo) g.connect(delay); src.start(t, Math.random() * .5); src.stop(t + dur + .02);
+  }
+  function kick(t) {
+    const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(40, t + .14);
+    g.gain.setValueAtTime(.5, t); g.gain.exponentialRampToValueAtTime(.0001, t + .35); o.connect(g); g.connect(master); o.start(t); o.stop(t + .37);
+  }
+  function schedule(s, t) {
+    const bar = Math.floor(s / 16) % 4, i = s % 16, ch = CH[bar], cycle = Math.floor(s / 64);
+    if (i === 0) ch.forEach(n => [-9, 9].forEach(dt => voice('sawtooth', mtof(n - 12), t, SIX * 16 + .6, .024, 800, { att: 1.4, detune: dt })));
+    if (i % 2 === 0) voice('sawtooth', mtof(ROOT[bar] - 12), t, SIX * 1.8, i % 4 === 0 ? .15 : .09, 1100, { sweep: 140, q: 7 });
+    if (i % 2 === 0) voice('triangle', mtof(ch[ARP[(i / 2) % 8]] + 12), t, SIX * 1.6, .05, 2600 + 1200 * Math.sin(s / 32), { echo: true });
+    if (i % 8 === 0 && cycle % 4 !== 0) kick(t);
+    if (i === 8 && cycle % 4 !== 0) hit(t, .2, .08, 'bandpass', 1500, true);
+    if (i % 4 === 2) hit(t, .04, .05, 'highpass', 8500);
+    if (hash(s * 11 + 5) % 17 === 0) voice('square', mtof(ch[hash(s) % 3] + 24), t, .07, .025, 5000, { echo: true });
+  }
+  function tick() { while (nextT < ctx.currentTime + .15) { schedule(step, nextT); nextT += SIX; step++; } }
+  function ui() { const b = document.getElementById('musicBtn'); if (!b) return; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); document.getElementById('musicLbl').textContent = on ? 'Music on' : 'Music off'; }
+  function start() {
+    if (!on) return; if (!ctx) init();
+    if (ctx.state === 'suspended') ctx.resume();
+    if (!timer) { nextT = ctx.currentTime + .06; timer = setInterval(tick, 25); }
+    master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(VOL, ctx.currentTime, .6);
+  }
+  function stop() {
+    if (!ctx) return; master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(0, ctx.currentTime, .25);
+    setTimeout(() => { if (!on && timer) { clearInterval(timer); timer = null; ctx.suspend(); } }, 900);
+  }
+  function toggle() { on = !on; try { localStorage.setItem('e2ee.music', on ? '1' : '0'); } catch (e) {} on ? start() : stop(); ui(); }
+  function setDuck(paused) { if (ctx) duck.gain.setTargetAtTime(paused ? .3 : 1, ctx.currentTime, .3); }
+  return { start, toggle, setDuck, ui, get on() { return on; }, get running() { return !!timer; } };
+})();
+
+/* =====================================================================
    5. ENGINE: clock, playback, transitions
    ===================================================================== */
 const $ = id => document.getElementById(id);
@@ -1982,7 +2059,7 @@ function go(i, t = 0) {
   if (!S.started) hideIntro();
 }
 function setPlaying(v) {
-  S.playing = v;
+  S.playing = v; MUSIC.setDuck(!v);
   $('playLbl').textContent = v ? 'Pause' : 'Play';
   $('playIcon').innerHTML = v ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4.5v15l13-7.5z"/>';
 }
@@ -2084,6 +2161,8 @@ $('mClose').onclick = () => closeExplain(false);
 $('mResume').onclick = () => closeExplain(true);
 $('modal').addEventListener('click', e => { if (e.target === $('modal')) closeExplain(false); });
 $('panelToggle').onclick = () => $('main').classList.toggle('nopanel');
+$('musicBtn').onclick = () => MUSIC.toggle(); MUSIC.ui();
+['click', 'keydown'].forEach(ev => document.addEventListener(ev, () => { if (S.started && MUSIC.on && !MUSIC.running) MUSIC.start(); }));
 document.querySelectorAll('.tab').forEach(tb => tb.onclick = () => { S.tab = tb.dataset.tab; renderPanel(); });
 document.querySelectorAll('#speed button').forEach(b => b.onclick = () => {
   S.speed = +b.dataset.s; document.querySelectorAll('#speed button').forEach(x => x.classList.toggle('on', x === b));
@@ -2096,6 +2175,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowLeft') go(S.i - 1, 0);
   else if (e.key === 'r' || e.key === 'R') { go(S.i, 0); setPlaying(true); }
   else if (e.key === 't' || e.key === 'T') $('main').classList.toggle('nopanel');
+  else if (e.key === 'm' || e.key === 'M') MUSIC.toggle();
 });
 // Control buttons drop focus after a click, so Space always means play/pause (not "click the last button again")
 document.querySelectorAll('.controls button, .topbar button, #explainBtn').forEach(b => b.addEventListener('click', () => b.blur()));
